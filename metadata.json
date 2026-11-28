@@ -1,0 +1,6 @@
+{
+  "name": "ReachCall",
+  "description": "Automated parent-child commute safety app with scheduled geofencing and voice arrival call updates.",
+  "requestFramePermissions": [],
+  "majorCapabilities": ["MAJOR_CAPABILITY_SERVER_SIDE_GEMINI_API"]
+}

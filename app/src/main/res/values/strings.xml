@@ -1,0 +1,99 @@
+<resources>
+    <string name="app_name">ReachCall</string>
+
+    <!-- Auth -->
+    <string name="auth_headline">Commute updates, spoken automatically</string>
+    <string name="auth_subtitle">ReachCall links a parent and child phone so crossing key stops triggers a calm voice update—with zero paid services.</string>
+    <string name="auth_checking_session">Checking your account…</string>
+    <string name="auth_sign_in_with_google">Sign in with Google</string>
+    <string name="auth_signing_in">Signing in…</string>
+    <string name="auth_sign_out">Sign out</string>
+
+    <!-- Role Selection -->
+    <string name="role_title">Who is using this phone?</string>
+    <string name="role_subtitle">Choose your role on this device. Your choice is saved locally.</string>
+    <string name="role_parent_title">I\'m a Parent</string>
+    <string name="role_parent_desc">Generate a 6-digit pairing code and receive spoken call updates when your child crosses a stop.</string>
+    <string name="role_child_title">I\'m a Child</string>
+    <string name="role_child_desc">Enter the parent\'s code, set stops along your college-to-home route, and stay tracked only during scheduled hours.</string>
+    <string name="role_switch">Switch role</string>
+
+    <!-- Parent Pairing -->
+    <string name="parent_pairing_title">Link your child\'s phone</string>
+    <string name="parent_pairing_subtitle">Share this 6-digit code with your child so they can connect their ReachCall app to yours.</string>
+    <string name="parent_waiting_for_child">Waiting for your child to enter this code…</string>
+    <string name="parent_copy_code">Copy code</string>
+    <string name="parent_code_copied">Pairing code copied</string>
+    <string name="parent_new_code">Generate new code</string>
+    <string name="parent_paired_prefix">Paired with</string>
+    <string name="parent_paired_subtitle">Keep ReachCall listening to receive spoken call updates whenever your child crosses a stop.</string>
+    <string name="parent_unpair">Unpair device</string>
+    <string name="parent_generating_code">Creating pairing code…</string>
+    <string name="parent_listening_on">Listening for updates</string>
+    <string name="parent_listening_off">Listener is paused</string>
+    <string name="parent_listening_notification_title">ReachCall</string>
+    <string name="parent_listening_notification_text">ReachCall is listening</string>
+    <string name="parent_start_listening">Start Listening</string>
+    <string name="parent_stop_listening">Pause Listening</string>
+
+    <!-- Incoming Call & TTS -->
+    <string name="incoming_call_channel_name">Journey Call Alerts</string>
+    <string name="incoming_call_title">ReachCall Update</string>
+    <string name="incoming_call_ringing">Incoming journey update…</string>
+    <string name="incoming_call_speaking">Speaking update…</string>
+    <string name="incoming_call_answer">Answer</string>
+    <string name="incoming_call_decline">Decline</string>
+    <string name="incoming_call_hang_up">Hang Up</string>
+    <string name="tts_arrival_message">Hello! This is an automated journey update, %1$s has crossed %2$s.</string>
+
+    <!-- Child Pairing & Home -->
+    <string name="child_pairing_title">Connect to a parent</string>
+    <string name="child_pairing_subtitle">Ask your parent to open ReachCall on their phone and share their 6-digit pairing code.</string>
+    <string name="child_code_label">6-digit pairing code</string>
+    <string name="child_code_placeholder">e.g. 482915</string>
+    <string name="child_name_label">Your name</string>
+    <string name="child_name_placeholder">e.g. Aarav</string>
+    <string name="child_pair_button">Pair with Parent</string>
+    <string name="child_pairing_in_progress">Claiming pairing…</string>
+    <string name="child_paired_title">Connected to Parent</string>
+    <string name="child_tracking_on">Tracking is ON</string>
+    <string name="child_tracking_off">Tracking is OFF</string>
+    <string name="child_leave_pairing">Change pairing</string>
+    <string name="child_manage_route">Setup Stops, Home &amp; Schedule</string>
+
+    <!-- Child Setup & Map -->
+    <string name="setup_title">Route &amp; Schedule Setup</string>
+    <string name="setup_home_section">Home Location</string>
+    <string name="setup_stops_section">Commute Stops</string>
+    <string name="setup_schedule_section">Weekly Journey Schedule</string>
+    <string name="setup_use_current_location">Use my current location</string>
+    <string name="setup_pick_on_map">Pick on OpenStreetMap</string>
+    <string name="setup_add_stop">Add Stop</string>
+    <string name="setup_save_schedule">Save Schedule</string>
+    <string name="tracking_notification_title">ReachCall</string>
+    <string name="tracking_notification_text">ReachCall is tracking the journey</string>
+
+    <!-- Background Location Disclosure -->
+    <string name="disclosure_title">Background Location Permission</string>
+    <string name="disclosure_body">ReachCall collects location data in the background only during your scheduled commute hours to detect when you cross predefined stops and notify your parent. Location data is not stored beyond what is needed to trigger stop arrival updates.</string>
+    <string name="disclosure_agree">Continue to Permission</string>
+    <string name="disclosure_not_now">Not now</string>
+
+    <!-- Permissions Checklist -->
+    <string name="permissions_title">Permissions Checklist</string>
+    <string name="permissions_subtitle">Check every system permission below so ReachCall works reliably in the background and on your lock screen.</string>
+    <string name="permissions_button">Permissions Checklist</string>
+    <string name="permissions_all_ready">All permissions granted</string>
+    <string name="permissions_granted">Granted</string>
+    <string name="permissions_action_needed">Setup needed</string>
+
+    <!-- Common -->
+    <string name="retry">Retry</string>
+    <string name="back">Back</string>
+    <string name="cd_app_logo">ReachCall emblem</string>
+    <string name="cd_parent_icon">Parent role icon</string>
+    <string name="cd_child_icon">Child role icon</string>
+    <string name="cd_paired_badge">Paired status icon</string>
+    <string name="cd_permissions_checklist">Open permissions checklist</string>
+    <string name="copyright_notice">Copyright © 2026 Samarth • All rights reserved</string>
+</resources>

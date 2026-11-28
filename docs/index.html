@@ -1,0 +1,242 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+  <meta charset="UTF-8" />
+  <meta name="viewport" content="width=device-width, initial-scale=1.0" />
+  <title>ReachCall — Automated Commute Voice Updates</title>
+  <meta name="description" content="Download ReachCall for Android. Keep parents informed about their child's college-to-home commute with scheduled geofencing and spoken voice updates." />
+  <style>
+    :root {
+      --bg: #f4f7f7;
+      --surface: #ffffff;
+      --surface-soft: #e6f2f1;
+      --text: #0f172a;
+      --muted: #475569;
+      --primary: #0f766e;
+      --primary-hover: #0d5e58;
+      --accent: #14b8a6;
+      --border: #d5e0df;
+      --shadow: 0 18px 40px rgba(15, 23, 42, 0.08);
+    }
+    @media (prefers-color-scheme: dark) {
+      :root {
+        --bg: #0b1215;
+        --surface: #132024;
+        --surface-soft: #103533;
+        --text: #e2f1ef;
+        --muted: #9fb4b2;
+        --primary: #2dd4bf;
+        --primary-hover: #14b8a6;
+        --accent: #0f766e;
+        --border: #203538;
+        --shadow: 0 18px 40px rgba(0, 0, 0, 0.35);
+      }
+    }
+    * { box-sizing: border-box; margin: 0; padding: 0; }
+    body {
+      font-family: -apple-system, BlinkMacSystemFont, "Segoe UI", Roboto, Inter, sans-serif;
+      background: radial-gradient(circle at top center, var(--surface-soft) 0%, var(--bg) 48%);
+      color: var(--text);
+      line-height: 1.6;
+      min-height: 100vh;
+    }
+    .container {
+      max-width: 880px;
+      margin: 0 auto;
+      padding: 32px 20px 56px;
+    }
+    header {
+      display: flex;
+      align-items: center;
+      justify-content: space-between;
+      gap: 12px;
+      margin-bottom: 40px;
+    }
+    .brand {
+      display: flex;
+      align-items: center;
+      gap: 12px;
+      font-weight: 700;
+      font-size: 1.25rem;
+      letter-spacing: -0.02em;
+    }
+    .logo-badge {
+      width: 44px;
+      height: 44px;
+      border-radius: 14px;
+      background: linear-gradient(135deg, #0a736e, #14b8a6);
+      display: grid;
+      place-items: center;
+      color: #ffffff;
+      font-weight: 800;
+      font-size: 1.15rem;
+      box-shadow: 0 6px 16px rgba(15, 118, 110, 0.28);
+    }
+    .pill {
+      display: inline-block;
+      padding: 6px 14px;
+      border-radius: 999px;
+      background: var(--surface-soft);
+      color: var(--primary);
+      font-size: 0.85rem;
+      font-weight: 600;
+    }
+    .hero {
+      background: var(--surface);
+      border: 1px solid var(--border);
+      border-radius: 28px;
+      padding: 36px 28px;
+      box-shadow: var(--shadow);
+      text-align: center;
+      margin-bottom: 28px;
+    }
+    .hero h1 {
+      font-size: clamp(1.85rem, 4vw, 2.75rem);
+      line-height: 1.18;
+      letter-spacing: -0.03em;
+      margin: 14px 0 14px;
+    }
+    .hero p {
+      color: var(--muted);
+      max-width: 600px;
+      margin: 0 auto 26px;
+      font-size: 1.05rem;
+    }
+    .actions {
+      display: flex;
+      flex-wrap: wrap;
+      justify-content: center;
+      gap: 12px;
+    }
+    .btn-primary {
+      display: inline-flex;
+      align-items: center;
+      justify-content: center;
+      gap: 10px;
+      padding: 15px 28px;
+      border-radius: 16px;
+      background: var(--primary);
+      color: #ffffff;
+      font-weight: 700;
+      font-size: 1.05rem;
+      text-decoration: none;
+      transition: transform 0.15s ease, background 0.15s ease;
+    }
+    @media (prefers-color-scheme: dark) {
+      .btn-primary { color: #042421; }
+    }
+    .btn-primary:hover {
+      background: var(--primary-hover);
+      transform: translateY(-1px);
+    }
+    .meta {
+      margin-top: 14px;
+      font-size: 0.88rem;
+      color: var(--muted);
+    }
+    .grid {
+      display: grid;
+      grid-template-columns: repeat(auto-fit, minmax(240px, 1fr));
+      gap: 16px;
+      margin-bottom: 28px;
+    }
+    .card {
+      background: var(--surface);
+      border: 1px solid var(--border);
+      border-radius: 22px;
+      padding: 22px;
+    }
+    .card h2, .card h3 {
+      font-size: 1.1rem;
+      margin-bottom: 8px;
+      letter-spacing: -0.01em;
+    }
+    .card p, .card li {
+      color: var(--muted);
+      font-size: 0.95rem;
+    }
+    .steps ol {
+      padding-left: 20px;
+      display: grid;
+      gap: 10px;
+      margin-top: 10px;
+    }
+    .privacy {
+      margin-top: 20px;
+    }
+    footer {
+      text-align: center;
+      margin-top: 38px;
+      padding-top: 20px;
+      border-top: 1px solid var(--border);
+      color: var(--muted);
+      font-size: 0.88rem;
+    }
+  </style>
+</head>
+<body>
+  <main class="container">
+    <header>
+      <div class="brand">
+        <div class="logo-badge">RC</div>
+        <span>ReachCall</span>
+      </div>
+      <span class="pill">Android APK • v1.0</span>
+    </header>
+
+    <section class="hero">
+      <span class="pill">Free • Privacy-First Commute Alerts</span>
+      <h1>Commute updates, spoken automatically</h1>
+      <p>
+        ReachCall connects a parent and child phone using a simple 6-digit code.
+        When the child crosses configured stops during scheduled college-to-home hours,
+        the parent phone rings and speaks the stop update aloud.
+      </p>
+      <div class="actions">
+        <a class="btn-primary" href="./ReachCall.apk" download="ReachCall.apk">
+          Download ReachCall APK (Free)
+        </a>
+      </div>
+      <p class="meta">Android 7.0+ (API 24+) • Works on both Parent &amp; Child phones • No subscription required</p>
+    </section>
+
+    <section class="grid">
+      <article class="card">
+        <h3>6-Digit Device Pairing</h3>
+        <p>The parent generates a unique 6-digit code and the child claims it in one step to link both devices securely.</p>
+      </article>
+      <article class="card">
+        <h3>Scheduled Geofencing &amp; OpenStreetMap</h3>
+        <p>Pick Home and commute stops via GPS or free OpenStreetMap. Tracking runs strictly during chosen days and hours.</p>
+      </article>
+      <article class="card">
+        <h3>Incoming Call &amp; Voice Alert</h3>
+        <p>Rings the parent phone with Answer/Decline controls and reads the crossed stop aloud using Android Text-to-Speech.</p>
+      </article>
+    </section>
+
+    <section class="card steps">
+      <h2>How to install on any Android phone</h2>
+      <ol>
+        <li>Tap <strong>Download ReachCall APK (Free)</strong> above to save <code>ReachCall.apk</code>.</li>
+        <li>Open the downloaded file from your browser notifications or Android <strong>Files</strong> app.</li>
+        <li>When Android asks, allow <strong>Install unknown apps</strong> for your browser, then tap <strong>Install</strong>.</li>
+        <li>Open ReachCall, sign in with Google, choose <strong>I'm a Parent</strong> or <strong>I'm a Child</strong>, and review the built-in <strong>Permissions Checklist</strong>.</li>
+      </ol>
+    </section>
+
+    <section class="card privacy">
+      <h2>Privacy &amp; Location Notice</h2>
+      <p>
+        ReachCall collects background location on the child device strictly during the user's configured
+        commute schedule window to detect predefined stop and home geofences and notify the paired parent.
+        Location data is not sold or stored beyond stop-arrival notifications.
+      </p>
+    </section>
+
+    <footer>
+      <p>Copyright &copy; 2026 Samarth. All rights reserved.</p>
+    </footer>
+  </main>
+</body>
+</html>

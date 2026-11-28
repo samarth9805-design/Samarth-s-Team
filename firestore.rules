@@ -1,0 +1,205 @@
+rules_version = '2';
+service cloud.firestore {
+  match /databases/{database}/documents {
+    // Global default-deny safety net
+    match /{document=**} {
+      allow read, write: if false;
+    }
+
+    function isSignedIn() {
+      return request.auth != null;
+    }
+
+    function incoming() {
+      return request.resource.data;
+    }
+
+    function existing() {
+      return resource.data;
+    }
+
+    function isValidId(id) {
+      return id is string && id.size() >= 1 && id.size() <= 128 && id.matches('^[a-zA-Z0-9_\\-]+$');
+    }
+
+    function isValidPairCode(code) {
+      return code is string && code.matches('^[0-9]{6}$');
+    }
+
+    function isValidTimestamp(ts) {
+      return ts is timestamp && ts <= request.time;
+    }
+
+    function isValidPair(data) {
+      return data.parentUserId is string && data.parentUserId.size() >= 1 && data.parentUserId.size() <= 128 &&
+             data.childUserId is string && data.childUserId.size() <= 128 &&
+             data.childName is string && data.childName.size() <= 40 &&
+             isValidTimestamp(data.createdAt) &&
+             isValidTimestamp(data.updatedAt) &&
+             (!('homeName' in data) || (data.homeName is string && data.homeName.size() >= 1 && data.homeName.size() <= 80)) &&
+             (!('homeLatitude' in data) || (data.homeLatitude is number && data.homeLatitude >= -90 && data.homeLatitude <= 90)) &&
+             (!('homeLongitude' in data) || (data.homeLongitude is number && data.homeLongitude >= -180 && data.homeLongitude <= 180)) &&
+             (!('homeRadiusMeters' in data) || (data.homeRadiusMeters is number && data.homeRadiusMeters >= 50 && data.homeRadiusMeters <= 5000)) &&
+             (!('scheduleDays' in data) || (data.scheduleDays is list && data.scheduleDays.size() <= 7 && (data.scheduleDays.size() == 0 || data.scheduleDays[0] is int))) &&
+             (!('scheduleStartMinutes' in data) || (data.scheduleStartMinutes is int && data.scheduleStartMinutes >= 0 && data.scheduleStartMinutes <= 1439)) &&
+             (!('scheduleEndMinutes' in data) || (data.scheduleEndMinutes is int && data.scheduleEndMinutes >= 0 && data.scheduleEndMinutes <= 1439)) &&
+             (!('scheduleEnabled' in data) || data.scheduleEnabled is bool);
+    }
+
+    function isValidStop(data) {
+      return data.parentUserId is string && data.parentUserId.size() >= 1 && data.parentUserId.size() <= 128 &&
+             data.childUserId is string && data.childUserId.size() >= 1 && data.childUserId.size() <= 128 &&
+             data.name is string && data.name.size() >= 1 && data.name.size() <= 80 &&
+             data.latitude is number && data.latitude >= -90 && data.latitude <= 90 &&
+             data.longitude is number && data.longitude >= -180 && data.longitude <= 180 &&
+             data.radiusMeters is number && data.radiusMeters >= 50 && data.radiusMeters <= 5000 &&
+             data.orderIndex is int && data.orderIndex >= 0 && data.orderIndex <= 500 &&
+             isValidTimestamp(data.createdAt) &&
+             isValidTimestamp(data.updatedAt);
+    }
+
+    function isValidEvent(data) {
+      return data.parentUserId is string && data.parentUserId.size() >= 1 && data.parentUserId.size() <= 128 &&
+             data.childUserId is string && data.childUserId.size() >= 1 && data.childUserId.size() <= 128 &&
+             data.journeyId is string && data.journeyId.size() >= 1 && data.journeyId.size() <= 64 &&
+             data.stopId is string && data.stopId.size() >= 1 && data.stopId.size() <= 64 &&
+             data.stopName is string && data.stopName.size() >= 1 && data.stopName.size() <= 80 &&
+             data.childName is string && data.childName.size() >= 1 && data.childName.size() <= 40 &&
+             data.handled is bool &&
+             isValidTimestamp(data.createdAt) &&
+             isValidTimestamp(data.updatedAt);
+    }
+
+    match /pairs/{pairCode} {
+      // Paired parent or child can read; signed-in users can also get an unclaimed or non-existent 6-digit code during creation/claim
+      allow get: if isSignedIn() && isValidPairCode(pairCode) && (
+        resource == null ||
+        existing().parentUserId == request.auth.uid ||
+        existing().childUserId == request.auth.uid ||
+        existing().childUserId == ''
+      );
+
+      // List queries must be scoped to pairs where the user is parent or child
+      allow list: if isSignedIn() && (
+        existing().parentUserId == request.auth.uid ||
+        existing().childUserId == request.auth.uid
+      );
+
+      // Parent generates a new 6-digit pairing document with empty childUserId
+      allow create: if isSignedIn() &&
+        isValidPairCode(pairCode) &&
+        isValidPair(incoming()) &&
+        incoming().keys().hasAll(['parentUserId', 'childUserId', 'childName', 'createdAt', 'updatedAt']) &&
+        incoming().keys().hasOnly(['parentUserId', 'childUserId', 'childName', 'createdAt', 'updatedAt']) &&
+        incoming().parentUserId == request.auth.uid &&
+        incoming().childUserId == '' &&
+        incoming().childName == '';
+
+      // Action-based updates: either child claims an unclaimed pair OR paired child updates home/schedule
+      allow update: if isSignedIn() &&
+        isValidPairCode(pairCode) &&
+        isValidPair(incoming()) &&
+        incoming().parentUserId == existing().parentUserId &&
+        incoming().createdAt == existing().createdAt && (
+          // Action 1: Claim pairing only while childUserId is empty
+          (
+            existing().childUserId == '' &&
+            incoming().childUserId == request.auth.uid &&
+            incoming().childName.size() >= 1 &&
+            incoming().diff(existing()).affectedKeys().hasOnly(['childUserId', 'childName', 'updatedAt'])
+          ) ||
+          // Action 2: Paired child configures home geofence and weekly schedule
+          (
+            existing().childUserId == request.auth.uid &&
+            incoming().childUserId == existing().childUserId &&
+            incoming().diff(existing()).affectedKeys().hasOnly([
+              'homeName', 'homeLatitude', 'homeLongitude', 'homeRadiusMeters',
+              'scheduleDays', 'scheduleStartMinutes', 'scheduleEndMinutes', 'scheduleEnabled',
+              'childName', 'updatedAt'
+            ])
+          )
+        );
+
+      allow delete: if isSignedIn() && isValidPairCode(pairCode) && existing().parentUserId == request.auth.uid;
+
+      match /stops/{stopId} {
+        allow get: if isSignedIn() && isValidPairCode(pairCode) && isValidId(stopId) && (
+          existing().parentUserId == request.auth.uid ||
+          existing().childUserId == request.auth.uid
+        );
+
+        allow list: if isSignedIn() && (
+          existing().parentUserId == request.auth.uid ||
+          existing().childUserId == request.auth.uid
+        );
+
+        allow create: if isSignedIn() &&
+          isValidPairCode(pairCode) &&
+          isValidId(stopId) &&
+          isValidStop(incoming()) &&
+          incoming().keys().hasAll(['parentUserId', 'childUserId', 'name', 'latitude', 'longitude', 'radiusMeters', 'orderIndex', 'createdAt', 'updatedAt']) &&
+          incoming().keys().hasOnly(['parentUserId', 'childUserId', 'name', 'latitude', 'longitude', 'radiusMeters', 'orderIndex', 'createdAt', 'updatedAt']) &&
+          incoming().childUserId == request.auth.uid &&
+          exists(/databases/$(database)/documents/pairs/$(pairCode)) &&
+          get(/databases/$(database)/documents/pairs/$(pairCode)).data.childUserId == request.auth.uid &&
+          incoming().parentUserId == get(/databases/$(database)/documents/pairs/$(pairCode)).data.parentUserId;
+
+        allow update: if isSignedIn() &&
+          isValidPairCode(pairCode) &&
+          isValidId(stopId) &&
+          isValidStop(incoming()) &&
+          existing().childUserId == request.auth.uid &&
+          incoming().childUserId == existing().childUserId &&
+          incoming().parentUserId == existing().parentUserId &&
+          incoming().createdAt == existing().createdAt &&
+          incoming().diff(existing()).affectedKeys().hasOnly(['name', 'latitude', 'longitude', 'radiusMeters', 'orderIndex', 'updatedAt']);
+
+        allow delete: if isSignedIn() && isValidPairCode(pairCode) && isValidId(stopId) && existing().childUserId == request.auth.uid;
+      }
+
+      match /events/{eventId} {
+        allow get: if isSignedIn() && isValidPairCode(pairCode) && isValidId(eventId) && (
+          existing().parentUserId == request.auth.uid ||
+          existing().childUserId == request.auth.uid
+        );
+
+        allow list: if isSignedIn() && (
+          existing().parentUserId == request.auth.uid ||
+          existing().childUserId == request.auth.uid
+        );
+
+        // Child can only create unhandled events; never update or delete
+        allow create: if isSignedIn() &&
+          isValidPairCode(pairCode) &&
+          isValidId(eventId) &&
+          isValidEvent(incoming()) &&
+          incoming().keys().hasAll(['parentUserId', 'childUserId', 'journeyId', 'stopId', 'stopName', 'childName', 'handled', 'createdAt', 'updatedAt']) &&
+          incoming().keys().hasOnly(['parentUserId', 'childUserId', 'journeyId', 'stopId', 'stopName', 'childName', 'handled', 'createdAt', 'updatedAt']) &&
+          incoming().childUserId == request.auth.uid &&
+          incoming().handled == false &&
+          exists(/databases/$(database)/documents/pairs/$(pairCode)) &&
+          get(/databases/$(database)/documents/pairs/$(pairCode)).data.childUserId == request.auth.uid &&
+          incoming().parentUserId == get(/databases/$(database)/documents/pairs/$(pairCode)).data.parentUserId;
+
+        // Parent can only mark handled from false to true
+        allow update: if isSignedIn() &&
+          isValidPairCode(pairCode) &&
+          isValidId(eventId) &&
+          isValidEvent(incoming()) &&
+          existing().parentUserId == request.auth.uid &&
+          existing().handled == false &&
+          incoming().handled == true &&
+          incoming().parentUserId == existing().parentUserId &&
+          incoming().childUserId == existing().childUserId &&
+          incoming().journeyId == existing().journeyId &&
+          incoming().stopId == existing().stopId &&
+          incoming().stopName == existing().stopName &&
+          incoming().childName == existing().childName &&
+          incoming().createdAt == existing().createdAt &&
+          incoming().diff(existing()).affectedKeys().hasOnly(['handled', 'updatedAt']);
+
+        allow delete: if false;
+      }
+    }
+  }
+}

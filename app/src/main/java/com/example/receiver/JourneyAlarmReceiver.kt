@@ -1,0 +1,73 @@
+package com.example.receiver
+
+import android.content.BroadcastReceiver
+import android.content.Context
+import android.content.Intent
+import android.util.Log
+import androidx.core.content.ContextCompat
+import com.example.data.model.UserRole
+import com.example.data.repository.UserPreferencesRepository
+import com.example.location.LocationHelper
+import com.example.schedule.JourneyAlarmScheduler
+import com.example.service.JourneyTrackingService
+import kotlinx.coroutines.CoroutineScope
+import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.SupervisorJob
+import kotlinx.coroutines.flow.first
+import kotlinx.coroutines.launch
+
+class JourneyAlarmReceiver : BroadcastReceiver() {
+
+    override fun onReceive(context: Context, intent: Intent) {
+        val action = intent.action ?: return
+        val appContext = context.applicationContext
+        val journeyId = intent.getStringExtra(EXTRA_JOURNEY_ID).orEmpty()
+        val endMillis = intent.getLongExtra(EXTRA_END_MILLIS, 0L)
+
+        when (action) {
+            ACTION_START_JOURNEY -> {
+                if (LocationHelper.hasForegroundLocationPermission(appContext)) {
+                    Log.i(TAG, "Exact alarm starting journey $journeyId")
+                    ContextCompat.startForegroundService(
+                        appContext,
+                        JourneyTrackingService.startIntent(appContext, journeyId, endMillis),
+                    )
+                } else {
+                    Log.w(TAG, "Location permission missing at scheduled start.")
+                }
+            }
+
+            ACTION_END_JOURNEY -> {
+                Log.i(TAG, "Exact alarm stopping journey $journeyId")
+                val pendingResult = goAsync()
+                CoroutineScope(SupervisorJob() + Dispatchers.IO).launch {
+                    try {
+                        val prefsRepo = UserPreferencesRepository(appContext)
+                        prefsRepo.clearTrackingState()
+                        JourneyTrackingService.stop(appContext)
+                        val prefs = prefsRepo.preferences.first()
+                        if (prefs.role == UserRole.CHILD && prefs.schedule.enabled) {
+                            JourneyAlarmScheduler.syncAlarmsAndCurrentWindow(
+                                context = appContext,
+                                schedule = prefs.schedule,
+                                hasLocationPermission = LocationHelper.hasForegroundLocationPermission(appContext),
+                                completedJourneyId = prefs.completedJourneyId,
+                                nowMillis = System.currentTimeMillis() + 1_000L,
+                            )
+                        }
+                    } finally {
+                        pendingResult.finish()
+                    }
+                }
+            }
+        }
+    }
+
+    companion object {
+        private const val TAG = "JourneyAlarmReceiver"
+        const val ACTION_START_JOURNEY = "com.example.action.ALARM_START_JOURNEY"
+        const val ACTION_END_JOURNEY = "com.example.action.ALARM_END_JOURNEY"
+        const val EXTRA_JOURNEY_ID = "extra_journey_id"
+        const val EXTRA_END_MILLIS = "extra_end_millis"
+    }
+}

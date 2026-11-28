@@ -1,0 +1,172 @@
+{
+  "entities": {
+    "Pair": {
+      "title": "Pair",
+      "description": "Links a parent user and a child user using a 6-digit pairing code, plus home location and weekly commute schedule.",
+      "type": "object",
+      "properties": {
+        "parentUserId": {
+          "type": "string",
+          "description": "Firebase Auth UID of the parent who created the pairing code."
+        },
+        "childUserId": {
+          "type": "string",
+          "description": "Firebase Auth UID of the child who claimed the pairing, or empty string while unclaimed."
+        },
+        "childName": {
+          "type": "string",
+          "description": "Display name entered by the child when claiming the pairing."
+        },
+        "homeName": {
+          "type": "string",
+          "description": "Optional label for the home geofence destination."
+        },
+        "homeLatitude": {
+          "type": "number",
+          "description": "Optional latitude of the home geofence."
+        },
+        "homeLongitude": {
+          "type": "number",
+          "description": "Optional longitude of the home geofence."
+        },
+        "homeRadiusMeters": {
+          "type": "number",
+          "description": "Optional radius in meters of the home geofence."
+        },
+        "scheduleDays": {
+          "type": "array",
+          "description": "Optional list of active days of week (1=Monday .. 7=Sunday)."
+        },
+        "scheduleStartMinutes": {
+          "type": "integer",
+          "description": "Optional journey window start time in minutes from midnight."
+        },
+        "scheduleEndMinutes": {
+          "type": "integer",
+          "description": "Optional journey window end time in minutes from midnight."
+        },
+        "scheduleEnabled": {
+          "type": "boolean",
+          "description": "Optional toggle indicating whether scheduled tracking is active."
+        },
+        "createdAt": {
+          "type": "string",
+          "format": "date-time",
+          "description": "Server timestamp when the pairing code was generated (FieldValue.serverTimestamp())."
+        },
+        "updatedAt": {
+          "type": "string",
+          "format": "date-time",
+          "description": "Server timestamp of the latest update (FieldValue.serverTimestamp())."
+        }
+      },
+      "required": ["parentUserId", "childUserId", "childName", "createdAt", "updatedAt"]
+    },
+    "Stop": {
+      "title": "Stop",
+      "description": "A predefined commute stop geofence created by the paired child.",
+      "type": "object",
+      "properties": {
+        "parentUserId": {
+          "type": "string",
+          "description": "Denormalized parent UID for rule isolation."
+        },
+        "childUserId": {
+          "type": "string",
+          "description": "Denormalized child UID for rule isolation."
+        },
+        "name": {
+          "type": "string",
+          "description": "Human-readable stop name (e.g., Jangalpalya bus stop)."
+        },
+        "latitude": {
+          "type": "number",
+          "description": "Stop latitude."
+        },
+        "longitude": {
+          "type": "number",
+          "description": "Stop longitude."
+        },
+        "radiusMeters": {
+          "type": "number",
+          "description": "Geofence radius in meters."
+        },
+        "orderIndex": {
+          "type": "integer",
+          "description": "Display order along the commute."
+        },
+        "createdAt": {
+          "type": "string",
+          "format": "date-time",
+          "description": "Server timestamp when stop was created (FieldValue.serverTimestamp())."
+        },
+        "updatedAt": {
+          "type": "string",
+          "format": "date-time",
+          "description": "Server timestamp when stop was last updated (FieldValue.serverTimestamp())."
+        }
+      },
+      "required": ["parentUserId", "childUserId", "name", "latitude", "longitude", "radiusMeters", "orderIndex", "createdAt", "updatedAt"]
+    },
+    "JourneyEvent": {
+      "title": "JourneyEvent",
+      "description": "Single-trigger arrival event created by the child when crossing a stop during a journey.",
+      "type": "object",
+      "properties": {
+        "parentUserId": {
+          "type": "string",
+          "description": "Denormalized parent UID for listener query isolation."
+        },
+        "childUserId": {
+          "type": "string",
+          "description": "Denormalized child UID for rule isolation."
+        },
+        "journeyId": {
+          "type": "string",
+          "description": "Unique journey identifier derived from date and schedule slot."
+        },
+        "stopId": {
+          "type": "string",
+          "description": "ID of the stop crossed."
+        },
+        "stopName": {
+          "type": "string",
+          "description": "Name of the stop spoken in the voice call."
+        },
+        "childName": {
+          "type": "string",
+          "description": "Child display name spoken in the voice call."
+        },
+        "handled": {
+          "type": "boolean",
+          "description": "False on creation; parent updates to true after call completes, declines, or times out."
+        },
+        "createdAt": {
+          "type": "string",
+          "format": "date-time",
+          "description": "Server timestamp when stop was crossed (FieldValue.serverTimestamp())."
+        },
+        "updatedAt": {
+          "type": "string",
+          "format": "date-time",
+          "description": "Server timestamp of creation or handling update (FieldValue.serverTimestamp())."
+        }
+      },
+      "required": ["parentUserId", "childUserId", "journeyId", "stopId", "stopName", "childName", "handled", "createdAt", "updatedAt"]
+    }
+  },
+  "firestore": {
+    "/pairs/{pairCode}": {
+      "schema": { "$ref": "#/entities/Pair" },
+      "description": "Parent-child pairing documents keyed by a random 6-digit code."
+    },
+    "/pairs/{pairCode}/stops/{stopId}": {
+      "schema": { "$ref": "#/entities/Stop" },
+      "description": "Geofenced commute stops configured by the child."
+    },
+    "/pairs/{pairCode}/events/{eventId}": {
+      "schema": { "$ref": "#/entities/JourneyEvent" },
+      "description": "Idempotent arrival events keyed by {journeyId}_{stopId}."
+    }
+  }
+}

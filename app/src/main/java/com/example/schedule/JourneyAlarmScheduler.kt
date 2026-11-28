@@ -1,0 +1,255 @@
+package com.example.schedule
+
+import android.app.AlarmManager
+import android.app.PendingIntent
+import android.content.Context
+import android.content.Intent
+import android.net.Uri
+import android.os.Build
+import android.provider.Settings
+import android.util.Log
+import androidx.core.content.ContextCompat
+import com.example.data.model.ScheduleConfig
+import com.example.receiver.JourneyAlarmReceiver
+import com.example.service.JourneyTrackingService
+import java.text.SimpleDateFormat
+import java.util.Calendar
+import java.util.Date
+import java.util.Locale
+
+data class JourneyWindow(
+    val journeyId: String,
+    val startMillis: Long,
+    val endMillis: Long,
+    val isCurrentlyActive: Boolean,
+)
+
+object JourneyAlarmScheduler {
+
+    private const val TAG = "JourneyAlarmScheduler"
+    private const val REQ_START_ALARM = 4101
+    private const val REQ_END_ALARM = 4102
+
+    fun canScheduleExactAlarms(context: Context): Boolean {
+        if (Build.VERSION.SDK_INT < Build.VERSION_CODES.S) return true
+        val alarmManager = context.getSystemService(Context.ALARM_SERVICE) as? AlarmManager ?: return false
+        return alarmManager.canScheduleExactAlarms()
+    }
+
+    fun openExactAlarmSettings(context: Context) {
+        if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.S) {
+            val intent = Intent(Settings.ACTION_REQUEST_SCHEDULE_EXACT_ALARM).apply {
+                data = Uri.parse("package:${context.packageName}")
+                addFlags(Intent.FLAG_ACTIVITY_NEW_TASK)
+            }
+            context.startActivity(intent)
+        }
+    }
+
+    fun syncAlarmsAndCurrentWindow(
+        context: Context,
+        schedule: ScheduleConfig,
+        hasLocationPermission: Boolean,
+        completedJourneyId: String = "",
+        nowMillis: Long = System.currentTimeMillis(),
+    ) {
+        val appContext = context.applicationContext
+        cancelAlarms(appContext)
+
+        if (!schedule.enabled || schedule.daysOfWeek.isEmpty() || schedule.startMinutes == schedule.endMinutes) {
+            JourneyTrackingService.stop(appContext)
+            return
+        }
+
+        val window = computeCurrentOrNextWindow(schedule, nowMillis) ?: run {
+            JourneyTrackingService.stop(appContext)
+            return
+        }
+
+        if (window.isCurrentlyActive) {
+            if (window.journeyId != completedJourneyId) {
+                if (hasLocationPermission) {
+                    ContextCompat.startForegroundService(
+                        appContext,
+                        JourneyTrackingService.startIntent(appContext, window.journeyId, window.endMillis)
+                    )
+                }
+                scheduleExactAlarm(
+                    context = appContext,
+                    action = JourneyAlarmReceiver.ACTION_END_JOURNEY,
+                    requestCode = REQ_END_ALARM,
+                    triggerAtMillis = window.endMillis,
+                    journeyId = window.journeyId,
+                    endMillis = window.endMillis,
+                )
+            } else {
+                JourneyTrackingService.stop(appContext)
+            }
+            // Also schedule the following window after this one ends
+            val following = computeCurrentOrNextWindow(schedule, window.endMillis + 60_000L)
+            if (following != null) {
+                scheduleExactAlarm(
+                    context = appContext,
+                    action = JourneyAlarmReceiver.ACTION_START_JOURNEY,
+                    requestCode = REQ_START_ALARM,
+                    triggerAtMillis = following.startMillis,
+                    journeyId = following.journeyId,
+                    endMillis = following.endMillis,
+                )
+            }
+        } else {
+            JourneyTrackingService.stop(appContext)
+            scheduleExactAlarm(
+                context = appContext,
+                action = JourneyAlarmReceiver.ACTION_START_JOURNEY,
+                requestCode = REQ_START_ALARM,
+                triggerAtMillis = window.startMillis,
+                journeyId = window.journeyId,
+                endMillis = window.endMillis,
+            )
+            scheduleExactAlarm(
+                context = appContext,
+                action = JourneyAlarmReceiver.ACTION_END_JOURNEY,
+                requestCode = REQ_END_ALARM,
+                triggerAtMillis = window.endMillis,
+                journeyId = window.journeyId,
+                endMillis = window.endMillis,
+            )
+        }
+    }
+
+    fun computeCurrentOrNextWindow(
+        schedule: ScheduleConfig,
+        nowMillis: Long = System.currentTimeMillis(),
+    ): JourneyWindow? {
+        val validDays = schedule.daysOfWeek.filter { it in 1..7 }.toSet()
+        if (validDays.isEmpty() || schedule.startMinutes == schedule.endMinutes) return null
+
+        val dateFormat = SimpleDateFormat("yyyyMMdd", Locale.US)
+
+        // Check yesterday (-1) through +7 days so overnight windows or today's window are caught cleanly
+        for (dayOffset in -1..7) {
+            val dayStartCal = Calendar.getInstance().apply {
+                timeInMillis = nowMillis
+                add(Calendar.DAY_OF_YEAR, dayOffset)
+                set(Calendar.HOUR_OF_DAY, 0)
+                set(Calendar.MINUTE, 0)
+                set(Calendar.SECOND, 0)
+                set(Calendar.MILLISECOND, 0)
+            }
+            val isoDay = calendarToIsoDay(dayStartCal.get(Calendar.DAY_OF_WEEK))
+            if (isoDay !in validDays) continue
+
+            val startCal = (dayStartCal.clone() as Calendar).apply {
+                add(Calendar.MINUTE, schedule.startMinutes)
+            }
+            val endCal = (dayStartCal.clone() as Calendar).apply {
+                if (schedule.endMinutes > schedule.startMinutes) {
+                    add(Calendar.MINUTE, schedule.endMinutes)
+                } else {
+                    add(Calendar.DAY_OF_YEAR, 1)
+                    add(Calendar.MINUTE, schedule.endMinutes)
+                }
+            }
+
+            val startMs = startCal.timeInMillis
+            val endMs = endCal.timeInMillis
+            val journeyId = "j_${dateFormat.format(Date(startMs))}_${schedule.startMinutes}_${schedule.endMinutes}"
+
+            if (nowMillis in startMs until endMs) {
+                return JourneyWindow(
+                    journeyId = journeyId,
+                    startMillis = startMs,
+                    endMillis = endMs,
+                    isCurrentlyActive = true,
+                )
+            }
+            if (startMs > nowMillis) {
+                return JourneyWindow(
+                    journeyId = journeyId,
+                    startMillis = startMs,
+                    endMillis = endMs,
+                    isCurrentlyActive = false,
+                )
+            }
+        }
+        return null
+    }
+
+    fun formatMinutes(minutesFromMidnight: Int): String {
+        val h24 = (minutesFromMidnight / 60) % 24
+        val min = minutesFromMidnight % 60
+        val amPm = if (h24 < 12) "AM" else "PM"
+        val h12 = when {
+            h24 == 0 -> 12
+            h24 > 12 -> h24 - 12
+            else -> h24
+        }
+        return String.format(Locale.US, "%d:%02d %s", h12, min, amPm)
+    }
+
+    private fun calendarToIsoDay(calendarDay: Int): Int {
+        return when (calendarDay) {
+            Calendar.MONDAY -> 1
+            Calendar.TUESDAY -> 2
+            Calendar.WEDNESDAY -> 3
+            Calendar.THURSDAY -> 4
+            Calendar.FRIDAY -> 5
+            Calendar.SATURDAY -> 6
+            Calendar.SUNDAY -> 7
+            else -> 1
+        }
+    }
+
+    private fun scheduleExactAlarm(
+        context: Context,
+        action: String,
+        requestCode: Int,
+        triggerAtMillis: Long,
+        journeyId: String,
+        endMillis: Long,
+    ) {
+        val alarmManager = context.getSystemService(Context.ALARM_SERVICE) as? AlarmManager ?: return
+        if (!canScheduleExactAlarms(context)) {
+            Log.w(TAG, "Exact alarm permission not granted yet; skipping $action")
+            return
+        }
+        val intent = Intent(context, JourneyAlarmReceiver::class.java).apply {
+            this.action = action
+            putExtra(JourneyAlarmReceiver.EXTRA_JOURNEY_ID, journeyId)
+            putExtra(JourneyAlarmReceiver.EXTRA_END_MILLIS, endMillis)
+        }
+        val pendingIntent = PendingIntent.getBroadcast(
+            context,
+            requestCode,
+            intent,
+            PendingIntent.FLAG_UPDATE_CURRENT or PendingIntent.FLAG_IMMUTABLE,
+        )
+        try {
+            alarmManager.setExactAndAllowWhileIdle(AlarmManager.RTC_WAKEUP, triggerAtMillis, pendingIntent)
+            Log.i(TAG, "Scheduled exact alarm $action for $journeyId at ${Date(triggerAtMillis)}")
+        } catch (se: SecurityException) {
+            Log.e(TAG, "SecurityException scheduling exact alarm", se)
+        }
+    }
+
+    fun cancelAlarms(context: Context) {
+        val alarmManager = context.getSystemService(Context.ALARM_SERVICE) as? AlarmManager ?: return
+        listOf(
+            REQ_START_ALARM to JourneyAlarmReceiver.ACTION_START_JOURNEY,
+            REQ_END_ALARM to JourneyAlarmReceiver.ACTION_END_JOURNEY,
+        ).forEach { (reqCode, action) ->
+            val intent = Intent(context, JourneyAlarmReceiver::class.java).apply { this.action = action }
+            val pendingIntent = PendingIntent.getBroadcast(
+                context,
+                reqCode,
+                intent,
+                PendingIntent.FLAG_NO_CREATE or PendingIntent.FLAG_IMMUTABLE,
+            )
+            if (pendingIntent != null) {
+                alarmManager.cancel(pendingIntent)
+                pendingIntent.cancel()
+            }
+        }
+    }
+}
