@@ -374,7 +374,7 @@ fun PermissionsChecklistScreen(
                         modifier = Modifier.size(18.dp),
                     )
                     Spacer(modifier = Modifier.width(8.dp))
-                    Text("Open Android App Settings")
+                    Text(stringResource(R.string.permissions_open_app_settings))
                 }
 
                 CopyrightFooter()

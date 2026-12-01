@@ -4,11 +4,11 @@ import android.app.AlarmManager
 import android.app.PendingIntent
 import android.content.Context
 import android.content.Intent
-import android.net.Uri
 import android.os.Build
 import android.provider.Settings
 import android.util.Log
 import androidx.core.content.ContextCompat
+import androidx.core.net.toUri
 import com.example.data.model.ScheduleConfig
 import com.example.receiver.JourneyAlarmReceiver
 import com.example.service.JourneyTrackingService
@@ -39,10 +39,14 @@ object JourneyAlarmScheduler {
     fun openExactAlarmSettings(context: Context) {
         if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.S) {
             val intent = Intent(Settings.ACTION_REQUEST_SCHEDULE_EXACT_ALARM).apply {
-                data = Uri.parse("package:${context.packageName}")
+                data = "package:${context.packageName}".toUri()
                 addFlags(Intent.FLAG_ACTIVITY_NEW_TASK)
             }
-            context.startActivity(intent)
+            try {
+                context.startActivity(intent)
+            } catch (_: Exception) {
+                com.example.service.NotificationHelper.openAppDetailsSettings(context)
+            }
         }
     }
 
@@ -69,10 +73,14 @@ object JourneyAlarmScheduler {
         if (window.isCurrentlyActive) {
             if (window.journeyId != completedJourneyId) {
                 if (hasLocationPermission) {
-                    ContextCompat.startForegroundService(
-                        appContext,
-                        JourneyTrackingService.startIntent(appContext, window.journeyId, window.endMillis)
-                    )
+                    try {
+                        ContextCompat.startForegroundService(
+                            appContext,
+                            JourneyTrackingService.startIntent(appContext, window.journeyId, window.endMillis)
+                        )
+                    } catch (e: Exception) {
+                        Log.w(TAG, "Unable to start JourneyTrackingService in current state", e)
+                    }
                 }
                 scheduleExactAlarm(
                     context = appContext,
@@ -210,10 +218,6 @@ object JourneyAlarmScheduler {
         endMillis: Long,
     ) {
         val alarmManager = context.getSystemService(Context.ALARM_SERVICE) as? AlarmManager ?: return
-        if (!canScheduleExactAlarms(context)) {
-            Log.w(TAG, "Exact alarm permission not granted yet; skipping $action")
-            return
-        }
         val intent = Intent(context, JourneyAlarmReceiver::class.java).apply {
             this.action = action
             putExtra(JourneyAlarmReceiver.EXTRA_JOURNEY_ID, journeyId)
@@ -226,10 +230,18 @@ object JourneyAlarmScheduler {
             PendingIntent.FLAG_UPDATE_CURRENT or PendingIntent.FLAG_IMMUTABLE,
         )
         try {
-            alarmManager.setExactAndAllowWhileIdle(AlarmManager.RTC_WAKEUP, triggerAtMillis, pendingIntent)
-            Log.i(TAG, "Scheduled exact alarm $action for $journeyId at ${Date(triggerAtMillis)}")
+            if (canScheduleExactAlarms(context)) {
+                alarmManager.setExactAndAllowWhileIdle(AlarmManager.RTC_WAKEUP, triggerAtMillis, pendingIntent)
+                Log.i(TAG, "Scheduled exact alarm $action for $journeyId at ${Date(triggerAtMillis)}")
+            } else {
+                alarmManager.setAndAllowWhileIdle(AlarmManager.RTC_WAKEUP, triggerAtMillis, pendingIntent)
+                Log.w(TAG, "Exact alarm denied; scheduled inexact allowWhileIdle $action for $journeyId at ${Date(triggerAtMillis)}")
+            }
         } catch (se: SecurityException) {
-            Log.e(TAG, "SecurityException scheduling exact alarm", se)
+            Log.w(TAG, "SecurityException on exact alarm; falling back to setAndAllowWhileIdle", se)
+            runCatching {
+                alarmManager.setAndAllowWhileIdle(AlarmManager.RTC_WAKEUP, triggerAtMillis, pendingIntent)
+            }
         }
     }
 

@@ -352,11 +352,20 @@ fun ChildSetupScreen(
                                             onSuccess = { (lat, lng) ->
                                                 isFetchingHomeGps = false
                                                 viewModel.saveHomeLocation(
+                                                    context = context,
                                                     name = homeNameInput,
                                                     latitude = lat,
                                                     longitude = lng,
                                                     radiusMeters = homeRadiusMeters,
                                                 )
+                                                if (LocationHelper.isProbablyEmulator() &&
+                                                    lat in 37.35..37.50 &&
+                                                    lng in -122.20..-121.95
+                                                ) {
+                                                    snackbarHostState.showSnackbar(
+                                                        "Preview emulator GPS is locked to California. Use Open Map to search your real home address."
+                                                    )
+                                                }
                                             },
                                             onFailure = { err ->
                                                 isFetchingHomeGps = false
@@ -447,7 +456,7 @@ fun ChildSetupScreen(
                                 modifier = Modifier.fillMaxWidth(),
                             ) {
                                 Text(
-                                    text = "No stops added yet. Tap Add Stop to pin a bus stop or landmark using GPS or OpenStreetMap.",
+                                    text = "No stops added yet. Tap Add Stop to pin a bus stop or landmark using GPS or the interactive map.",
                                     style = MaterialTheme.typography.bodyMedium,
                                     color = MaterialTheme.colorScheme.onSurfaceVariant,
                                     modifier = Modifier.padding(16.dp),
@@ -468,7 +477,7 @@ fun ChildSetupScreen(
                                                 radiusMeters = stop.radiusMeters,
                                             )
                                         },
-                                        onDelete = { viewModel.deleteStop(stop.id) },
+                                        onDelete = { viewModel.deleteStop(context, stop.id) },
                                     )
                                 }
                             }
@@ -586,8 +595,17 @@ fun ChildSetupScreen(
 
                         Button(
                             onClick = {
-                                if (scheduleEnabled && !canExactAlarm) {
-                                    JourneyAlarmScheduler.openExactAlarmSettings(context)
+                                if (scheduleEnabled && selectedDays.isEmpty()) {
+                                    scope.launch {
+                                        snackbarHostState.showSnackbar("Select at least one day of the week for scheduled tracking.")
+                                    }
+                                    return@Button
+                                }
+                                if (scheduleEnabled && startMinutes == endMinutes) {
+                                    scope.launch {
+                                        snackbarHostState.showSnackbar("Start time and end time must be different.")
+                                    }
+                                    return@Button
                                 }
                                 viewModel.saveSchedule(
                                     context = context,
@@ -640,6 +658,7 @@ fun ChildSetupScreen(
                 val lat = finalState.latitude ?: return@StopEditorDialog
                 val lng = finalState.longitude ?: return@StopEditorDialog
                 viewModel.saveStop(
+                    context = context,
                     existingStopId = finalState.existingStopId,
                     name = finalState.name,
                     latitude = lat,
@@ -652,7 +671,7 @@ fun ChildSetupScreen(
         )
     }
 
-    // OpenStreetMap Picker Dialog
+    // MapLibre + OpenFreeMap Picker Dialog
     val activeMapTarget = mapPickerTarget
     if (activeMapTarget != null) {
         val initLat = when (activeMapTarget) {
@@ -667,11 +686,22 @@ fun ChildSetupScreen(
             is MapPickerTarget.Home -> homeRadiusMeters
             is MapPickerTarget.Stop -> stopEditorState?.radiusMeters ?: 150.0
         }
-        OsmLocationPickerDialog(
+        val homePin = uiState.pair?.let { pair ->
+            val lat = pair.homeLatitude
+            val lng = pair.homeLongitude
+            if (lat != null && lng != null) {
+                Triple(pair.homeName?.ifBlank { null } ?: "Home", lat, lng)
+            } else {
+                null
+            }
+        }
+        LocationPickerDialog(
             title = if (activeMapTarget is MapPickerTarget.Home) "Pick Home on Map" else "Pick Stop on Map",
             initialLatitude = initLat,
             initialLongitude = initLng,
             radiusMeters = radius,
+            existingStops = uiState.stops,
+            homePin = homePin,
             onRequestLocationPermission = {
                 foregroundLocationLauncher.launch(
                     arrayOf(
@@ -680,13 +710,20 @@ fun ChildSetupScreen(
                     )
                 )
             },
-            onConfirm = { lat, lng ->
+            onConfirm = { lat, lng, suggestedPlaceName ->
                 when (activeMapTarget) {
                     is MapPickerTarget.Home -> {
-                        viewModel.saveHomeLocation(homeNameInput, lat, lng, homeRadiusMeters)
+                        viewModel.saveHomeLocation(context, homeNameInput, lat, lng, homeRadiusMeters)
                     }
                     is MapPickerTarget.Stop -> {
-                        stopEditorState = (stopEditorState ?: StopEditorState()).copy(
+                        val current = stopEditorState ?: StopEditorState()
+                        val updatedName = if (current.name.isBlank() && !suggestedPlaceName.isNullOrBlank()) {
+                            suggestedPlaceName.take(80)
+                        } else {
+                            current.name
+                        }
+                        stopEditorState = current.copy(
+                            name = updatedName,
                             latitude = lat,
                             longitude = lng,
                         )
@@ -914,7 +951,7 @@ private fun StopEditorDialog(
                     )
                 } else {
                     Text(
-                        text = "Choose coordinates using your current GPS or OpenStreetMap:",
+                        text = "Choose coordinates using your current GPS or the interactive map:",
                         style = MaterialTheme.typography.bodyMedium,
                         color = MaterialTheme.colorScheme.onSurfaceVariant,
                     )
@@ -937,6 +974,12 @@ private fun StopEditorDialog(
                                     onSuccess = { (lat, lng) ->
                                         isFetchingGps = false
                                         onStateChange(state.copy(latitude = lat, longitude = lng))
+                                        if (LocationHelper.isProbablyEmulator() &&
+                                            lat in 37.35..37.50 &&
+                                            lng in -122.20..-121.95
+                                        ) {
+                                            localError = "Emulator GPS is locked to California. Use Open Map to search your real stop."
+                                        }
                                     },
                                     onFailure = { err ->
                                         isFetchingGps = false
@@ -974,7 +1017,7 @@ private fun StopEditorDialog(
                     when {
                         state.name.isBlank() -> localError = "Enter a stop name."
                         state.latitude == null || state.longitude == null ->
-                            localError = "Pick a location via GPS or OpenStreetMap."
+                            localError = "Pick a location via GPS or the interactive map."
                         else -> onSave(state)
                     }
                 },

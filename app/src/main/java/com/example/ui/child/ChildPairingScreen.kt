@@ -1,16 +1,19 @@
 package com.example.ui.child
 
-import androidx.compose.animation.AnimatedContent
 import androidx.compose.animation.AnimatedVisibility
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
+import androidx.compose.foundation.layout.ExperimentalLayoutApi
+import androidx.compose.foundation.layout.FlowRow
 import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.Spacer
 import androidx.compose.foundation.layout.WindowInsets
+import androidx.compose.foundation.layout.consumeWindowInsets
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.height
+import androidx.compose.foundation.layout.imePadding
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.safeDrawing
 import androidx.compose.foundation.layout.size
@@ -53,9 +56,16 @@ import androidx.compose.material3.TopAppBar
 import androidx.compose.material3.TopAppBarDefaults
 import androidx.compose.material3.minimumInteractiveComponentSize
 import androidx.compose.runtime.Composable
+import androidx.compose.runtime.DisposableEffect
+import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
+import androidx.compose.runtime.mutableStateOf
+import androidx.compose.runtime.remember
+import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
+import androidx.compose.ui.focus.FocusRequester
+import androidx.compose.ui.focus.focusRequester
 import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.platform.LocalFocusManager
 import androidx.compose.ui.platform.LocalSoftwareKeyboardController
@@ -66,11 +76,17 @@ import androidx.compose.ui.text.input.KeyboardCapitalization
 import androidx.compose.ui.text.input.KeyboardType
 import androidx.compose.ui.text.style.TextAlign
 import androidx.compose.ui.unit.dp
+import androidx.lifecycle.Lifecycle
+import androidx.lifecycle.LifecycleEventObserver
+import androidx.lifecycle.compose.LocalLifecycleOwner
 import androidx.lifecycle.compose.collectAsStateWithLifecycle
+import androidx.lifecycle.repeatOnLifecycle
 import com.example.R
 import com.example.data.model.PairDocument
 import com.example.data.model.StopDocument
+import com.example.location.LocationHelper
 import com.example.schedule.JourneyAlarmScheduler
+import com.example.service.TrackingTelemetry
 import com.example.ui.components.CopyrightFooter
 
 @OptIn(ExperimentalMaterial3Api::class)
@@ -94,7 +110,7 @@ fun ChildPairingScreen(
             TopAppBar(
                 title = {
                     Text(
-                        text = "ReachCall • Child",
+                        text = stringResource(R.string.child_topbar_title),
                         style = MaterialTheme.typography.titleLarge,
                     )
                 },
@@ -138,17 +154,16 @@ fun ChildPairingScreen(
         Box(
             modifier = Modifier
                 .fillMaxSize()
-                .padding(innerPadding),
+                .padding(innerPadding)
+                .consumeWindowInsets(innerPadding),
             contentAlignment = Alignment.TopCenter,
         ) {
-            AnimatedContent(
-                targetState = uiState,
-                label = "child_pairing_state",
+            Box(
                 modifier = Modifier
                     .widthIn(max = 600.dp)
                     .fillMaxSize(),
-            ) { state ->
-                when (state) {
+            ) {
+                when (val state = uiState) {
                     is ChildPairingUiState.Checking -> {
                         Box(
                             modifier = Modifier.fillMaxSize(),
@@ -168,10 +183,31 @@ fun ChildPairingScreen(
                     }
 
                     is ChildPairingUiState.Paired -> {
+                        val lifecycleOwner = LocalLifecycleOwner.current
+                        LaunchedEffect(state.pair.id, state.pair.parentUserId) {
+                            viewModel.ensureSinglePhoneParentAlerts(context, state.pair)
+                        }
+                        LaunchedEffect(lifecycleOwner, state.pair.id) {
+                            lifecycleOwner.lifecycle.repeatOnLifecycle(Lifecycle.State.RESUMED) {
+                                LocationHelper.foregroundLocationFlow(context).collect { location ->
+                                    viewModel.onForegroundLocationFix(
+                                        context = context,
+                                        latitude = location.latitude,
+                                        longitude = location.longitude,
+                                        accuracyMeters = if (location.hasAccuracy()) location.accuracy else null,
+                                    )
+                                }
+                            }
+                        }
                         ChildPairedHomeContent(
                             pair = state.pair,
                             stops = state.stops,
                             trackingActive = state.trackingActive,
+                            completedJourneyId = state.completedJourneyId,
+                            triggeredStopIds = state.triggeredStopIds,
+                            telemetry = state.telemetry,
+                            isCheckingGps = state.isCheckingGps,
+                            onCheckCurrentLocation = { viewModel.checkCurrentLocation(context) },
                             onOpenSetup = { onOpenSetup(state.pair.id) },
                             onOpenPermissions = onOpenPermissions,
                             onLeavePairing = { viewModel.leavePairing(context) },
@@ -192,6 +228,7 @@ private fun ChildEnterCodeContent(
 ) {
     val focusManager = LocalFocusManager.current
     val keyboardController = LocalSoftwareKeyboardController.current
+    val nameFocusRequester = remember { FocusRequester() }
     val submitAndClearFocus = {
         focusManager.clearFocus(force = true)
         keyboardController?.hide()
@@ -201,6 +238,7 @@ private fun ChildEnterCodeContent(
     Column(
         modifier = Modifier
             .fillMaxSize()
+            .imePadding()
             .verticalScroll(rememberScrollState())
             .padding(24.dp),
         verticalArrangement = Arrangement.spacedBy(20.dp),
@@ -246,6 +284,9 @@ private fun ChildEnterCodeContent(
                         keyboardType = KeyboardType.Number,
                         imeAction = ImeAction.Next,
                     ),
+                    keyboardActions = KeyboardActions(
+                        onNext = { nameFocusRequester.requestFocus() }
+                    ),
                     enabled = !form.isSubmitting,
                     modifier = Modifier
                         .fillMaxWidth()
@@ -269,6 +310,7 @@ private fun ChildEnterCodeContent(
                     enabled = !form.isSubmitting,
                     modifier = Modifier
                         .fillMaxWidth()
+                        .focusRequester(nameFocusRequester)
                         .testTag("child_name_input"),
                 )
 
@@ -315,15 +357,63 @@ private fun ChildEnterCodeContent(
     }
 }
 
+@OptIn(ExperimentalLayoutApi::class)
 @Composable
 private fun ChildPairedHomeContent(
     pair: PairDocument,
     stops: List<StopDocument>,
     trackingActive: Boolean,
+    completedJourneyId: String,
+    triggeredStopIds: Set<String>,
+    telemetry: TrackingTelemetry,
+    isCheckingGps: Boolean,
+    onCheckCurrentLocation: () -> Unit,
     onOpenSetup: () -> Unit,
     onOpenPermissions: () -> Unit,
     onLeavePairing: () -> Unit,
 ) {
+    val context = LocalContext.current
+    val lifecycleOwner = LocalLifecycleOwner.current
+    var hasLocPerm by remember {
+        mutableStateOf(LocationHelper.hasForegroundLocationPermission(context))
+    }
+    DisposableEffect(lifecycleOwner, context) {
+        val observer = LifecycleEventObserver { _, event ->
+            if (event == Lifecycle.Event.ON_RESUME) {
+                hasLocPerm = LocationHelper.hasForegroundLocationPermission(context)
+            }
+        }
+        lifecycleOwner.lifecycle.addObserver(observer)
+        onDispose { lifecycleOwner.lifecycle.removeObserver(observer) }
+    }
+    val trackingSubtitle = remember(pair, stops, trackingActive, completedJourneyId, hasLocPerm) {
+        if (trackingActive) {
+            "ReachCall is monitoring ${stops.size} stop(s) until you reach Home or the window ends."
+        } else if (!pair.scheduleEnabled) {
+            "Turn on Weekly Schedule in Setup to start automatic journey tracking."
+        } else {
+            val schedule = com.example.data.model.ScheduleConfig(
+                enabled = true,
+                daysOfWeek = pair.activeDaysOfWeek,
+                startMinutes = (pair.scheduleStartMinutes ?: (17L * 60L)).toInt(),
+                endMinutes = (pair.scheduleEndMinutes ?: (20L * 60L)).toInt(),
+            )
+            val window = JourneyAlarmScheduler.computeCurrentOrNextWindow(schedule)
+            when {
+                window?.isCurrentlyActive == true && window.journeyId == completedJourneyId ->
+                    "Home arrival already completed for this journey window."
+                window?.isCurrentlyActive == true && !hasLocPerm ->
+                    "Scheduled window is active, but Location permission is required to start tracking."
+                window?.isCurrentlyActive == true ->
+                    "Scheduled window is active — open Setup to confirm permissions and start tracking."
+                window != null ->
+                    "Outside scheduled hours. Next tracking starts at ${
+                        JourneyAlarmScheduler.formatMinutes(schedule.startMinutes)
+                    }."
+                else -> "Your location is not being monitored outside scheduled hours."
+            }
+        }
+    }
     Column(
         modifier = Modifier
             .fillMaxSize()
@@ -375,11 +465,7 @@ private fun ChildPairedHomeContent(
                         },
                     )
                     Text(
-                        text = if (trackingActive) {
-                            "ReachCall is monitoring your configured stops until you reach Home or the window ends."
-                        } else {
-                            "Your location is not being monitored outside scheduled hours."
-                        },
+                        text = trackingSubtitle,
                         style = MaterialTheme.typography.bodyMedium,
                         color = (if (trackingActive) {
                             MaterialTheme.colorScheme.onTertiaryContainer
@@ -476,8 +562,31 @@ private fun ChildPairedHomeContent(
                     }
                     Text(text = scheduleSummary, style = MaterialTheme.typography.titleMedium)
                 }
+
+                FlowRow(
+                    horizontalArrangement = Arrangement.spacedBy(8.dp),
+                    verticalArrangement = Arrangement.spacedBy(6.dp),
+                ) {
+                    ChildStatusPill(label = "Home", ready = pair.hasHomeConfigured)
+                    ChildStatusPill(label = "Stops (${stops.size})", ready = stops.isNotEmpty())
+                    ChildStatusPill(label = "Schedule", ready = pair.scheduleEnabled)
+                    ChildStatusPill(label = "Location Perm", ready = hasLocPerm)
+                    if (pair.parentUserId == pair.childUserId && pair.parentUserId.isNotBlank()) {
+                        ChildStatusPill(label = "Single-Phone Alerts", ready = true)
+                    }
+                }
             }
         }
+
+        // Live Route Mini-Map & Distances Card
+        LiveRouteMiniMapCard(
+            pair = pair,
+            stops = stops,
+            triggeredStopIds = triggeredStopIds,
+            telemetry = telemetry,
+            isCheckingGps = isCheckingGps,
+            onRecenterGps = onCheckCurrentLocation,
+        )
 
         Button(
             onClick = onOpenSetup,
@@ -521,5 +630,28 @@ private fun ChildPairedHomeContent(
         }
 
         CopyrightFooter()
+    }
+}
+
+@Composable
+private fun ChildStatusPill(label: String, ready: Boolean) {
+    Surface(
+        color = if (ready) {
+            MaterialTheme.colorScheme.tertiaryContainer
+        } else {
+            MaterialTheme.colorScheme.surfaceVariant
+        },
+        shape = RoundedCornerShape(50),
+    ) {
+        Text(
+            text = if (ready) "✓ $label" else "• $label",
+            style = MaterialTheme.typography.labelMedium,
+            color = if (ready) {
+                MaterialTheme.colorScheme.onTertiaryContainer
+            } else {
+                MaterialTheme.colorScheme.onSurfaceVariant
+            },
+            modifier = Modifier.padding(horizontal = 10.dp, vertical = 5.dp),
+        )
     }
 }

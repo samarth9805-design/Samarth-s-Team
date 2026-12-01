@@ -17,6 +17,8 @@ import androidx.compose.foundation.background
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
+import androidx.compose.foundation.layout.ExperimentalLayoutApi
+import androidx.compose.foundation.layout.FlowRow
 import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.Spacer
 import androidx.compose.foundation.layout.WindowInsets
@@ -37,11 +39,12 @@ import androidx.compose.material.icons.filled.CheckCircle
 import androidx.compose.material.icons.filled.ContentCopy
 import androidx.compose.material.icons.filled.Hearing
 import androidx.compose.material.icons.filled.HearingDisabled
-import androidx.compose.material.icons.filled.History
+import androidx.compose.material.icons.filled.Home
 import androidx.compose.material.icons.filled.LinkOff
 import androidx.compose.material.icons.filled.NotificationsActive
 import androidx.compose.material.icons.filled.PhoneInTalk
 import androidx.compose.material.icons.filled.Refresh
+import androidx.compose.material.icons.filled.Schedule
 import androidx.compose.material.icons.filled.SwapHoriz
 import androidx.compose.material.icons.filled.VerifiedUser
 import androidx.compose.material.icons.filled.Warning
@@ -86,16 +89,14 @@ import androidx.lifecycle.LifecycleEventObserver
 import androidx.lifecycle.compose.LocalLifecycleOwner
 import androidx.lifecycle.compose.collectAsStateWithLifecycle
 import com.example.R
-import com.example.data.model.JourneyEventDocument
 import com.example.data.model.PairDocument
 import com.example.location.LocationHelper
+import com.example.schedule.JourneyAlarmScheduler
 import com.example.service.NotificationHelper
 import com.example.ui.components.CopyrightFooter
 import kotlinx.coroutines.launch
-import java.text.DateFormat
-import java.util.Date
 
-@OptIn(ExperimentalMaterial3Api::class)
+@OptIn(ExperimentalMaterial3Api::class, ExperimentalLayoutApi::class)
 @Composable
 fun ParentPairingScreen(
     viewModel: ParentPairingViewModel,
@@ -112,6 +113,7 @@ fun ParentPairingScreen(
 
     var hasNotifications by remember { mutableStateOf(LocationHelper.hasNotificationPermission(context)) }
     var canFullScreenIntent by remember { mutableStateOf(NotificationHelper.canUseFullScreenIntent(context)) }
+    var isBatteryUnrestricted by remember { mutableStateOf(NotificationHelper.isIgnoringBatteryOptimizations(context)) }
 
     val notificationPermissionLauncher = rememberLauncherForActivityResult(
         ActivityResultContracts.RequestPermission()
@@ -124,6 +126,7 @@ fun ParentPairingScreen(
             if (event == Lifecycle.Event.ON_RESUME) {
                 hasNotifications = LocationHelper.hasNotificationPermission(context)
                 canFullScreenIntent = NotificationHelper.canUseFullScreenIntent(context)
+                isBatteryUnrestricted = NotificationHelper.isIgnoringBatteryOptimizations(context)
             }
         }
         lifecycleOwner.lifecycle.addObserver(observer)
@@ -145,7 +148,7 @@ fun ParentPairingScreen(
             TopAppBar(
                 title = {
                     Text(
-                        text = "ReachCall • Parent",
+                        text = stringResource(R.string.parent_topbar_title),
                         style = MaterialTheme.typography.titleLarge,
                     )
                 },
@@ -190,6 +193,7 @@ fun ParentPairingScreen(
         ) {
             AnimatedContent(
                 targetState = uiState,
+                contentKey = { it::class },
                 label = "parent_pairing_state",
                 modifier = Modifier
                     .widthIn(max = 600.dp)
@@ -232,9 +236,9 @@ fun ParentPairingScreen(
                             pair = state.pair,
                             isListeningActive = state.isListeningActive,
                             isListeningEnabled = state.isListeningEnabled,
-                            recentEvents = state.recentEvents,
                             hasNotifications = hasNotifications,
                             canFullScreenIntent = canFullScreenIntent,
+                            isBatteryUnrestricted = isBatteryUnrestricted,
                             onGrantNotifications = {
                                 if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.TIRAMISU) {
                                     notificationPermissionLauncher.launch(Manifest.permission.POST_NOTIFICATIONS)
@@ -270,7 +274,7 @@ fun ParentPairingScreen(
                                     horizontalAlignment = Alignment.CenterHorizontally,
                                 ) {
                                     Text(
-                                        text = "Connection issue",
+                                        text = stringResource(R.string.parent_connection_issue),
                                         style = MaterialTheme.typography.titleLarge,
                                         color = MaterialTheme.colorScheme.onErrorContainer,
                                     )
@@ -351,7 +355,7 @@ private fun WaitingForChildContent(
                 verticalArrangement = Arrangement.spacedBy(16.dp),
             ) {
                 Text(
-                    text = "PAIRING CODE",
+                    text = stringResource(R.string.parent_code_label),
                     style = MaterialTheme.typography.labelLarge,
                     color = MaterialTheme.colorScheme.onPrimaryContainer.copy(alpha = 0.75f),
                 )
@@ -426,14 +430,15 @@ private fun WaitingForChildContent(
     }
 }
 
+@OptIn(ExperimentalLayoutApi::class)
 @Composable
 private fun PairedParentContent(
     pair: PairDocument,
     isListeningActive: Boolean,
     isListeningEnabled: Boolean,
-    recentEvents: List<JourneyEventDocument>,
     hasNotifications: Boolean,
     canFullScreenIntent: Boolean,
+    isBatteryUnrestricted: Boolean,
     onGrantNotifications: () -> Unit,
     onGrantFullScreenIntent: () -> Unit,
     onToggleListening: (Boolean) -> Unit,
@@ -467,7 +472,7 @@ private fun PairedParentContent(
                         )
                         Spacer(modifier = Modifier.width(8.dp))
                         Text(
-                            text = "Required for Incoming Call Alerts",
+                            text = stringResource(R.string.parent_alert_setup_title),
                             style = MaterialTheme.typography.titleMedium,
                             color = MaterialTheme.colorScheme.onSecondaryContainer,
                         )
@@ -481,7 +486,7 @@ private fun PairedParentContent(
                         ) {
                             Icon(imageVector = Icons.Filled.NotificationsActive, contentDescription = null, modifier = Modifier.size(18.dp))
                             Spacer(modifier = Modifier.width(8.dp))
-                            Text("Allow Call Notifications")
+                            Text(stringResource(R.string.parent_allow_notifications))
                         }
                     }
                     if (!canFullScreenIntent) {
@@ -493,7 +498,7 @@ private fun PairedParentContent(
                         ) {
                             Icon(imageVector = Icons.Filled.PhoneInTalk, contentDescription = null, modifier = Modifier.size(18.dp))
                             Spacer(modifier = Modifier.width(8.dp))
-                            Text("Allow Full-Screen Lock-Screen Alerts")
+                            Text(stringResource(R.string.parent_allow_fullscreen))
                         }
                     }
                 }
@@ -560,6 +565,15 @@ private fun PairedParentContent(
                     }
                 }
 
+                FlowRow(
+                    horizontalArrangement = Arrangement.spacedBy(8.dp),
+                    verticalArrangement = Arrangement.spacedBy(6.dp),
+                ) {
+                    ParentStatusPill(label = "Alerts", ready = hasNotifications)
+                    ParentStatusPill(label = "Lock-Screen Pop-Up", ready = canFullScreenIntent)
+                    ParentStatusPill(label = "Background Unrestricted", ready = isBatteryUnrestricted)
+                }
+
                 Button(
                     onClick = { onToggleListening(!active) },
                     modifier = Modifier
@@ -579,7 +593,7 @@ private fun PairedParentContent(
             }
         }
 
-        // Connected Child Header Card
+        // Connected Child Header & Route Summary Card
         ElevatedCard(
             shape = MaterialTheme.shapes.extraLarge,
             elevation = CardDefaults.elevatedCardElevation(defaultElevation = 3.dp),
@@ -588,118 +602,80 @@ private fun PairedParentContent(
             ),
             modifier = Modifier.fillMaxWidth(),
         ) {
-            Row(
+            Column(
                 modifier = Modifier
                     .fillMaxWidth()
                     .padding(22.dp),
-                verticalAlignment = Alignment.CenterVertically,
-                horizontalArrangement = Arrangement.spacedBy(16.dp),
-            ) {
-                Icon(
-                    imageVector = Icons.Filled.CheckCircle,
-                    contentDescription = stringResource(R.string.cd_paired_badge),
-                    tint = MaterialTheme.colorScheme.primary,
-                    modifier = Modifier.size(44.dp),
-                )
-
-                Column(modifier = Modifier.weight(1f)) {
-                    Text(
-                        text = "${stringResource(R.string.parent_paired_prefix)} ${pair.childName}",
-                        style = MaterialTheme.typography.headlineSmall,
-                        color = MaterialTheme.colorScheme.onPrimaryContainer,
-                        modifier = Modifier.testTag("paired_with_child_text"),
-                    )
-                    Text(
-                        text = "Pair Code • ${pair.id}",
-                        style = MaterialTheme.typography.labelLarge,
-                        color = MaterialTheme.colorScheme.onPrimaryContainer.copy(alpha = 0.78f),
-                    )
-                }
-            }
-        }
-
-        // Recent Journey Updates Card
-        Card(
-            colors = CardDefaults.cardColors(containerColor = MaterialTheme.colorScheme.surface),
-            shape = MaterialTheme.shapes.large,
-            modifier = Modifier.fillMaxWidth(),
-        ) {
-            Column(
-                modifier = Modifier.padding(20.dp),
                 verticalArrangement = Arrangement.spacedBy(12.dp),
             ) {
-                Row(verticalAlignment = Alignment.CenterVertically) {
+                Row(
+                    modifier = Modifier.fillMaxWidth(),
+                    verticalAlignment = Alignment.CenterVertically,
+                    horizontalArrangement = Arrangement.spacedBy(16.dp),
+                ) {
                     Icon(
-                        imageVector = Icons.Filled.History,
-                        contentDescription = null,
+                        imageVector = Icons.Filled.CheckCircle,
+                        contentDescription = stringResource(R.string.cd_paired_badge),
                         tint = MaterialTheme.colorScheme.primary,
+                        modifier = Modifier.size(44.dp),
                     )
-                    Spacer(modifier = Modifier.width(10.dp))
+
+                    Column(modifier = Modifier.weight(1f)) {
+                        Text(
+                            text = "${stringResource(R.string.parent_paired_prefix)} ${pair.childName}",
+                            style = MaterialTheme.typography.headlineSmall,
+                            color = MaterialTheme.colorScheme.onPrimaryContainer,
+                            modifier = Modifier.testTag("paired_with_child_text"),
+                        )
+                        Text(
+                            text = "Pair Code • ${pair.id}",
+                            style = MaterialTheme.typography.labelLarge,
+                            color = MaterialTheme.colorScheme.onPrimaryContainer.copy(alpha = 0.78f),
+                        )
+                    }
+                }
+
+                Row(
+                    verticalAlignment = Alignment.CenterVertically,
+                    horizontalArrangement = Arrangement.spacedBy(8.dp),
+                ) {
+                    Icon(
+                        imageVector = Icons.Filled.Home,
+                        contentDescription = null,
+                        tint = MaterialTheme.colorScheme.onPrimaryContainer,
+                        modifier = Modifier.size(18.dp),
+                    )
                     Text(
-                        text = "Recent Journey Updates",
-                        style = MaterialTheme.typography.titleMedium,
-                        color = MaterialTheme.colorScheme.onSurface,
+                        text = if (pair.hasHomeConfigured) {
+                            "Home: ${pair.homeName ?: "Set"}"
+                        } else {
+                            "Home: Waiting for child setup"
+                        },
+                        style = MaterialTheme.typography.bodyMedium,
+                        color = MaterialTheme.colorScheme.onPrimaryContainer,
                     )
                 }
 
-                if (recentEvents.isEmpty()) {
-                    Text(
-                        text = "No stop arrivals yet. When ${pair.childName} crosses a configured stop during a scheduled journey, your phone will ring with a spoken update.",
-                        style = MaterialTheme.typography.bodyMedium,
-                        color = MaterialTheme.colorScheme.onSurfaceVariant,
+                Row(
+                    verticalAlignment = Alignment.CenterVertically,
+                    horizontalArrangement = Arrangement.spacedBy(8.dp),
+                ) {
+                    Icon(
+                        imageVector = Icons.Filled.Schedule,
+                        contentDescription = null,
+                        tint = MaterialTheme.colorScheme.onPrimaryContainer,
+                        modifier = Modifier.size(18.dp),
                     )
-                } else {
-                    recentEvents.forEach { event ->
-                        val timeText = event.createdAt?.toDate()?.let { date ->
-                            DateFormat.getDateTimeInstance(DateFormat.SHORT, DateFormat.SHORT).format(date)
-                        } ?: DateFormat.getTimeInstance(DateFormat.SHORT).format(Date())
-
-                        Surface(
-                            color = MaterialTheme.colorScheme.surfaceVariant.copy(alpha = 0.55f),
-                            shape = RoundedCornerShape(14.dp),
-                            modifier = Modifier.fillMaxWidth(),
-                        ) {
-                            Row(
-                                modifier = Modifier
-                                    .fillMaxWidth()
-                                    .padding(horizontal = 14.dp, vertical = 12.dp),
-                                verticalAlignment = Alignment.CenterVertically,
-                                horizontalArrangement = Arrangement.SpaceBetween,
-                            ) {
-                                Column(modifier = Modifier.weight(1f)) {
-                                    Text(
-                                        text = "Crossed ${event.stopName}",
-                                        style = MaterialTheme.typography.titleMedium,
-                                        color = MaterialTheme.colorScheme.onSurface,
-                                    )
-                                    Text(
-                                        text = timeText,
-                                        style = MaterialTheme.typography.bodySmall,
-                                        color = MaterialTheme.colorScheme.onSurfaceVariant,
-                                    )
-                                }
-                                Surface(
-                                    color = if (event.handled) {
-                                        MaterialTheme.colorScheme.primaryContainer
-                                    } else {
-                                        MaterialTheme.colorScheme.tertiaryContainer
-                                    },
-                                    shape = RoundedCornerShape(50),
-                                ) {
-                                    Text(
-                                        text = if (event.handled) "Handled" else "Incoming",
-                                        style = MaterialTheme.typography.labelMedium,
-                                        color = if (event.handled) {
-                                            MaterialTheme.colorScheme.onPrimaryContainer
-                                        } else {
-                                            MaterialTheme.colorScheme.onTertiaryContainer
-                                        },
-                                        modifier = Modifier.padding(horizontal = 10.dp, vertical = 4.dp),
-                                    )
-                                }
-                            }
-                        }
+                    val schedText = if (pair.scheduleEnabled && pair.scheduleStartMinutes != null && pair.scheduleEndMinutes != null) {
+                        "Schedule: ${JourneyAlarmScheduler.formatMinutes(pair.scheduleStartMinutes.toInt())} – ${JourneyAlarmScheduler.formatMinutes(pair.scheduleEndMinutes.toInt())}"
+                    } else {
+                        "Schedule: Off on child phone"
                     }
+                    Text(
+                        text = schedText,
+                        style = MaterialTheme.typography.bodyMedium,
+                        color = MaterialTheme.colorScheme.onPrimaryContainer,
+                    )
                 }
             }
         }
@@ -739,5 +715,28 @@ private fun PairedParentContent(
         }
 
         CopyrightFooter()
+    }
+}
+
+@Composable
+private fun ParentStatusPill(label: String, ready: Boolean) {
+    Surface(
+        color = if (ready) {
+            MaterialTheme.colorScheme.surface.copy(alpha = 0.85f)
+        } else {
+            MaterialTheme.colorScheme.errorContainer
+        },
+        shape = RoundedCornerShape(50),
+    ) {
+        Text(
+            text = if (ready) "✓ $label" else "• $label",
+            style = MaterialTheme.typography.labelMedium,
+            color = if (ready) {
+                MaterialTheme.colorScheme.onSurface
+            } else {
+                MaterialTheme.colorScheme.onErrorContainer
+            },
+            modifier = Modifier.padding(horizontal = 10.dp, vertical = 5.dp),
+        )
     }
 }

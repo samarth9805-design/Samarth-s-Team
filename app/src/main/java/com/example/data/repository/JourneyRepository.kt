@@ -21,6 +21,7 @@ import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.flow.Flow
 import kotlinx.coroutines.flow.catch
 import kotlinx.coroutines.flow.emitAll
+import kotlinx.coroutines.flow.first
 import kotlinx.coroutines.flow.flow
 import kotlinx.coroutines.flow.map
 import kotlinx.coroutines.tasks.await
@@ -189,6 +190,9 @@ class JourneyRepository(
             val validDays = schedule.daysOfWeek.filter { it in 1..7 }.distinct().sorted()
             val startMin = schedule.startMinutes.coerceIn(0, 1439)
             val endMin = schedule.endMinutes.coerceIn(0, 1439)
+            if (schedule.enabled) {
+                require(validDays.isNotEmpty()) { "Select at least one day of the week." }
+            }
             require(startMin != endMin) { "Start time and end time must be different." }
 
             db.collection("pairs").document(pairCode).update(
@@ -211,7 +215,7 @@ class JourneyRepository(
 
     /**
      * Writes an arrival event with deterministic document ID `{journeyId}_{stopId}` and `handled = false`.
-     * Never retries if offline or if the document already exists on the server.
+     * Treats already-existing documents (from an interrupted ACK) as delivered to protect against duplicates.
      */
     suspend fun createArrivalEventOnce(
         context: Context,
@@ -226,12 +230,17 @@ class JourneyRepository(
         val docPath = "pairs/$pairCode/events/$eventId"
         return try {
             if (!isNetworkConnected(context)) {
-                return Result.failure(IllegalStateException("Device is offline; skipping event without retry."))
+                return Result.failure(IllegalStateException("Device is offline; event queued for connectivity recovery."))
             }
             val uid = requireUserId()
             require(PairingRepository.PAIR_CODE_REGEX.matches(pairCode)) { "Invalid pair code." }
             require(parentUserId.isNotBlank()) { "Parent UID missing." }
             require(journeyId.length in 1..64 && stopId.length in 1..64) { "Invalid event identifiers." }
+
+            val docRef = db.collection("pairs")
+                .document(pairCode)
+                .collection("events")
+                .document(eventId)
 
             val payload = mapOf(
                 "parentUserId" to parentUserId,
@@ -244,18 +253,60 @@ class JourneyRepository(
                 "createdAt" to FieldValue.serverTimestamp(),
                 "updatedAt" to FieldValue.serverTimestamp(),
             )
-            db.collection("pairs")
-                .document(pairCode)
-                .collection("events")
-                .document(eventId)
-                .set(payload)
-                .await()
-            Result.success(Unit)
+            try {
+                docRef.set(payload).await()
+                Result.success(Unit)
+            } catch (e: FirebaseFirestoreException) {
+                if (e.code == FirebaseFirestoreException.Code.PERMISSION_DENIED) {
+                    // Child cannot update an existing event doc; verify if this event was already recorded
+                    val alreadyExists = runCatching { docRef.get().await().exists() }.getOrDefault(false)
+                    if (alreadyExists) {
+                        return Result.success(Unit)
+                    }
+                }
+                throw e
+            }
         } catch (e: CancellationException) {
             throw e
         } catch (e: Exception) {
             handleFirestoreError(e, OperationType.CREATE, docPath)
             Result.failure(e)
+        }
+    }
+
+    suspend fun flushPendingArrivalEvents(
+        context: Context,
+        prefsRepository: UserPreferencesRepository,
+        nowMillis: Long = System.currentTimeMillis(),
+    ) {
+        if (!isNetworkConnected(context)) return
+        val uid = auth.currentUser?.uid?.takeIf { it.isNotBlank() } ?: return
+        val prefs = prefsRepository.preferences.first()
+        if (prefs.pendingArrivalEvents.isEmpty()) return
+
+        for (pending in prefs.pendingArrivalEvents) {
+            // Discard stale events after the journey window + 10 min grace period
+            if (pending.endMillis > 0L && nowMillis > pending.endMillis + STALE_EVENT_GRACE_MILLIS) {
+                prefsRepository.removePendingArrivalEvent(pending.pairCode, pending.eventId)
+                continue
+            }
+            if (prefs.activePairCode != null && prefs.activePairCode != pending.pairCode) {
+                prefsRepository.removePendingArrivalEvent(pending.pairCode, pending.eventId)
+                continue
+            }
+            if (auth.currentUser?.uid != uid) break
+            val result = createArrivalEventOnce(
+                context = context,
+                pairCode = pending.pairCode,
+                parentUserId = pending.parentUserId,
+                childName = pending.childName,
+                journeyId = pending.journeyId,
+                stopId = pending.stopId,
+                stopName = pending.stopName,
+            )
+            if (result.isSuccess) {
+                prefsRepository.removePendingArrivalEvent(pending.pairCode, pending.eventId)
+            }
         }
     }
 
@@ -290,39 +341,26 @@ class JourneyRepository(
         )
     }
 
-    fun observeParentEventsHistory(pairCode: String): Flow<List<JourneyEventDocument>> = flow {
-        val uid = requireUserId()
-        require(PairingRepository.PAIR_CODE_REGEX.matches(pairCode)) { "Invalid 6-digit pair code." }
-        val path = "pairs/$pairCode/events"
-        emitAll(
-            db.collection("pairs")
+    suspend fun fetchUnhandledParentEventsOnce(pairCode: String): List<JourneyEventDocument> {
+        val uid = auth.currentUser?.uid?.takeIf { it.isNotBlank() } ?: return emptyList()
+        if (!PairingRepository.PAIR_CODE_REGEX.matches(pairCode)) return emptyList()
+        return runCatching {
+            val snapshot = db.collection("pairs")
                 .document(pairCode)
                 .collection("events")
                 .whereEqualTo("parentUserId", uid)
-                .snapshots()
-                .map { snapshot ->
-                    snapshot.toObjects(
-                        JourneyEventDocument::class.java,
-                        DocumentSnapshot.ServerTimestampBehavior.ESTIMATE
-                    ).sortedByDescending { it.createdAt?.toDate()?.time ?: 0L }
-                        .take(15)
-                }
-                .catch { error ->
-                    val firestoreError = generateSequence(error) { it.cause }
-                        .filterIsInstance<FirebaseFirestoreException>()
-                        .firstOrNull()
-                    if (firestoreError == null && error is CancellationException) throw error
-                    val exceptionToLog = firestoreError ?: (error as? Exception)
-                    if (exceptionToLog != null && auth.currentUser?.uid == uid) {
-                        handleFirestoreError(exceptionToLog, OperationType.LIST, path)
-                    }
-                    throw error
-                }
-        )
+                .whereEqualTo("handled", false)
+                .get()
+                .await()
+            snapshot.toObjects(
+                JourneyEventDocument::class.java,
+                DocumentSnapshot.ServerTimestampBehavior.ESTIMATE,
+            ).sortedBy { it.createdAt?.toDate()?.time ?: 0L }
+    }.getOrElse { emptyList() }
     }
 
     /**
-     * Marks an event as handled = true once with no retry.
+     * Marks an event as handled = true once, treating already-handled documents as success.
      */
     suspend fun markEventHandledOnce(
         context: Context,
@@ -332,23 +370,34 @@ class JourneyRepository(
         val docPath = "pairs/$pairCode/events/$eventId"
         return try {
             if (!isNetworkConnected(context)) {
-                return Result.failure(IllegalStateException("Device is offline; skipping handled update without retry."))
+                return Result.failure(IllegalStateException("Device is offline; handled update queued."))
             }
             requireUserId()
             require(PairingRepository.PAIR_CODE_REGEX.matches(pairCode)) { "Invalid pair code." }
             require(eventId.isNotBlank()) { "Event ID must not be blank." }
-            db.collection("pairs")
+            val docRef = db.collection("pairs")
                 .document(pairCode)
                 .collection("events")
                 .document(eventId)
-                .update(
+            try {
+                docRef.update(
                     mapOf(
                         "handled" to true,
                         "updatedAt" to FieldValue.serverTimestamp(),
                     )
-                )
-                .await()
-            Result.success(Unit)
+                ).await()
+                Result.success(Unit)
+            } catch (e: FirebaseFirestoreException) {
+                if (e.code == FirebaseFirestoreException.Code.PERMISSION_DENIED) {
+                    val alreadyHandled = runCatching {
+                        docRef.get().await().getBoolean("handled") == true
+                    }.getOrDefault(false)
+                    if (alreadyHandled) {
+                        return Result.success(Unit)
+                    }
+                }
+                throw e
+            }
         } catch (e: CancellationException) {
             throw e
         } catch (e: Exception) {
@@ -357,11 +406,32 @@ class JourneyRepository(
         }
     }
 
-    private fun isNetworkConnected(context: Context): Boolean {
+    suspend fun flushPendingHandledEvents(
+        context: Context,
+        prefsRepository: UserPreferencesRepository,
+    ) {
+        if (!isNetworkConnected(context)) return
+        if (auth.currentUser?.uid.isNullOrBlank()) return
+        val prefs = prefsRepository.preferences.first()
+        if (prefs.pendingHandledEvents.isEmpty()) return
+
+        for (pending in prefs.pendingHandledEvents) {
+            val result = markEventHandledOnce(context, pending.pairCode, pending.eventId)
+            if (result.isSuccess) {
+                prefsRepository.removePendingHandledEvent(pending.pairCode, pending.eventId)
+            }
+        }
+    }
+
+    fun isNetworkConnected(context: Context): Boolean {
         val cm = context.applicationContext.getSystemService(Context.CONNECTIVITY_SERVICE) as? ConnectivityManager
             ?: return false
         val network = cm.activeNetwork ?: return false
         val caps = cm.getNetworkCapabilities(network) ?: return false
         return caps.hasCapability(NetworkCapabilities.NET_CAPABILITY_INTERNET)
+    }
+
+    private companion object {
+        const val STALE_EVENT_GRACE_MILLIS = 10 * 60_000L
     }
 }

@@ -296,3 +296,98 @@ test("Stops and Events: child creates stops & events; parent only marks handled=
     })
   );
 });
+
+test("Hardened pair update rules reject invalid scheduleDays, empty childName, or enabled schedule without days/window", async () => {
+  const parentDb = testEnv.authenticatedContext(PARENT_UID).firestore();
+  const childDb = testEnv.authenticatedContext(CHILD_UID).firestore();
+  const created = new Date(Date.now() - 10000);
+
+  await assertSucceeds(
+    parentDb.collection("pairs").doc(PAIR_CODE).set({
+      parentUserId: PARENT_UID,
+      childUserId: "",
+      childName: "",
+      createdAt: created,
+      updatedAt: created,
+    })
+  );
+  await assertSucceeds(
+    childDb.collection("pairs").doc(PAIR_CODE).update({
+      childUserId: CHILD_UID,
+      childName: "Aarav",
+      updatedAt: new Date(Date.now() - 2000),
+    })
+  );
+
+  // Invalid schedule day element outside 1..7 rejected
+  await assertFails(
+    childDb.collection("pairs").doc(PAIR_CODE).update({
+      scheduleEnabled: true,
+      scheduleDays: [1, 8],
+      scheduleStartMinutes: 1020,
+      scheduleEndMinutes: 1200,
+      updatedAt: new Date(Date.now() - 1000),
+    })
+  );
+
+  // Non-integer schedule day rejected
+  await assertFails(
+    childDb.collection("pairs").doc(PAIR_CODE).update({
+      scheduleEnabled: true,
+      scheduleDays: [1, "Tuesday"],
+      scheduleStartMinutes: 1020,
+      scheduleEndMinutes: 1200,
+      updatedAt: new Date(Date.now() - 1000),
+    })
+  );
+
+  // Enabled schedule with empty days rejected
+  await assertFails(
+    childDb.collection("pairs").doc(PAIR_CODE).update({
+      scheduleEnabled: true,
+      scheduleDays: [],
+      scheduleStartMinutes: 1020,
+      scheduleEndMinutes: 1200,
+      updatedAt: new Date(Date.now() - 1000),
+    })
+  );
+
+  // Enabled schedule with equal start and end times rejected
+  await assertFails(
+    childDb.collection("pairs").doc(PAIR_CODE).update({
+      scheduleEnabled: true,
+      scheduleDays: [1, 2, 3],
+      scheduleStartMinutes: 1020,
+      scheduleEndMinutes: 1020,
+      updatedAt: new Date(Date.now() - 1000),
+    })
+  );
+
+  // Clearing childName to empty string rejected
+  await assertFails(
+    childDb.collection("pairs").doc(PAIR_CODE).update({
+      childName: "",
+      updatedAt: new Date(Date.now() - 1000),
+    })
+  );
+
+  // Disabled schedule with empty days succeeds, and weekend-only [6, 7] succeeds
+  await assertSucceeds(
+    childDb.collection("pairs").doc(PAIR_CODE).update({
+      scheduleEnabled: false,
+      scheduleDays: [],
+      scheduleStartMinutes: 1020,
+      scheduleEndMinutes: 1200,
+      updatedAt: new Date(Date.now() - 900),
+    })
+  );
+  await assertSucceeds(
+    childDb.collection("pairs").doc(PAIR_CODE).update({
+      scheduleEnabled: true,
+      scheduleDays: [6, 7],
+      scheduleStartMinutes: 1320,
+      scheduleEndMinutes: 90,
+      updatedAt: new Date(Date.now() - 800),
+    })
+  );
+});

@@ -40,10 +40,18 @@ service cloud.firestore {
              (!('homeLatitude' in data) || (data.homeLatitude is number && data.homeLatitude >= -90 && data.homeLatitude <= 90)) &&
              (!('homeLongitude' in data) || (data.homeLongitude is number && data.homeLongitude >= -180 && data.homeLongitude <= 180)) &&
              (!('homeRadiusMeters' in data) || (data.homeRadiusMeters is number && data.homeRadiusMeters >= 50 && data.homeRadiusMeters <= 5000)) &&
-             (!('scheduleDays' in data) || (data.scheduleDays is list && data.scheduleDays.size() <= 7 && (data.scheduleDays.size() == 0 || data.scheduleDays[0] is int))) &&
+             (!('scheduleDays' in data) || (data.scheduleDays is list && data.scheduleDays.size() <= 7 && data.scheduleDays.hasOnly([1, 2, 3, 4, 5, 6, 7]))) &&
              (!('scheduleStartMinutes' in data) || (data.scheduleStartMinutes is int && data.scheduleStartMinutes >= 0 && data.scheduleStartMinutes <= 1439)) &&
              (!('scheduleEndMinutes' in data) || (data.scheduleEndMinutes is int && data.scheduleEndMinutes >= 0 && data.scheduleEndMinutes <= 1439)) &&
-             (!('scheduleEnabled' in data) || data.scheduleEnabled is bool);
+             (!('scheduleEnabled' in data) || (
+               data.scheduleEnabled is bool && (
+                 !data.scheduleEnabled || (
+                   ('scheduleDays' in data) && data.scheduleDays.size() >= 1 &&
+                   ('scheduleStartMinutes' in data) && ('scheduleEndMinutes' in data) &&
+                   data.scheduleStartMinutes != data.scheduleEndMinutes
+                 )
+               )
+             ));
     }
 
     function isValidStop(data) {
@@ -112,6 +120,7 @@ service cloud.firestore {
           (
             existing().childUserId == request.auth.uid &&
             incoming().childUserId == existing().childUserId &&
+            incoming().childName.size() >= 1 &&
             incoming().diff(existing()).affectedKeys().hasOnly([
               'homeName', 'homeLatitude', 'homeLongitude', 'homeRadiusMeters',
               'scheduleDays', 'scheduleStartMinutes', 'scheduleEndMinutes', 'scheduleEnabled',

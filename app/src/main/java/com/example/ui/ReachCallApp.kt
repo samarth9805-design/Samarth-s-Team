@@ -11,6 +11,7 @@ import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
 import androidx.compose.runtime.rememberCoroutineScope
 import androidx.compose.runtime.setValue
+import androidx.compose.runtime.withFrameNanos
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.platform.LocalContext
@@ -33,11 +34,14 @@ import com.example.data.model.UserRole
 import com.example.data.repository.JourneyRepository
 import com.example.data.repository.PairingRepository
 import com.example.data.repository.UserPreferencesRepository
+import com.example.service.CallPhase
+import com.example.service.IncomingCallController
 import com.example.ui.auth.AuthScreen
 import com.example.ui.child.ChildPairingScreen
 import com.example.ui.child.ChildPairingViewModel
 import com.example.ui.child.ChildSetupScreen
 import com.example.ui.child.ChildSetupViewModel
+import com.example.ui.parent.IncomingCallActivity
 import com.example.ui.parent.ParentPairingScreen
 import com.example.ui.parent.ParentPairingViewModel
 import com.example.ui.permissions.PermissionsChecklistScreen
@@ -63,8 +67,29 @@ fun ReachCallApp() {
     val scope = rememberCoroutineScope()
     val credentialManager = remember(context) { CredentialManager.create(context) }
     var isCheckingSession by remember { mutableStateOf(auth.currentUser == null) }
+    val activeIncomingCall by IncomingCallController.callState.collectAsStateWithLifecycle()
+
+    LaunchedEffect(activeIncomingCall?.eventId, activeIncomingCall?.phase) {
+        val call = activeIncomingCall
+        if (call != null && call.phase != CallPhase.ENDED) {
+            runCatching {
+                context.startActivity(
+                    IncomingCallActivity.createIntent(
+                        context = context,
+                        pairCode = call.pairCode,
+                        eventId = call.eventId,
+                        childName = call.childName,
+                        stopName = call.stopName,
+                        autoAnswer = false,
+                    )
+                )
+            }
+        }
+    }
 
     LaunchedEffect(Unit) {
+        // Allow MainActivity's initial SurfaceSyncGroup frame to commit cleanly before CredentialManager IPC
+        withFrameNanos { }
         if (auth.currentUser == null) {
             attemptAutoSignIn(
                 context = context,

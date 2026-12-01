@@ -8,6 +8,8 @@ import android.app.Service
 import android.content.Context
 import android.content.Intent
 import android.content.pm.ServiceInfo
+import android.net.ConnectivityManager
+import android.net.Network
 import android.os.Build
 import android.os.IBinder
 import android.util.Log
@@ -17,16 +19,24 @@ import com.example.MainActivity
 import com.example.R
 import com.example.data.repository.JourneyRepository
 import com.example.data.repository.UserPreferencesRepository
+import com.example.receiver.ParentWatchdogReceiver
 import com.google.firebase.Firebase
 import com.google.firebase.auth.auth
+import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.Job
+import kotlinx.coroutines.NonCancellable
 import kotlinx.coroutines.SupervisorJob
 import kotlinx.coroutines.cancel
-import kotlinx.coroutines.flow.catch
+import kotlinx.coroutines.delay
 import kotlinx.coroutines.flow.first
+import kotlinx.coroutines.isActive
 import kotlinx.coroutines.launch
+import kotlinx.coroutines.sync.Mutex
+import kotlinx.coroutines.sync.withLock
+import kotlinx.coroutines.withContext
+import java.util.concurrent.atomic.AtomicLong
 
 class ParentListenerService : Service() {
 
@@ -36,6 +46,11 @@ class ParentListenerService : Service() {
 
     private var listenerJob: Job? = null
     private var activePairCode: String? = null
+    @Volatile
+    private var instanceSessionToken: Long = 0L
+    @Volatile
+    private var explicitStopRequested: Boolean = false
+    private var networkCallback: ConnectivityManager.NetworkCallback? = null
 
     override fun onCreate() {
         super.onCreate()
@@ -51,69 +66,180 @@ class ParentListenerService : Service() {
             return START_NOT_STICKY
         }
 
+        explicitStopRequested = false
+        val myToken = sessionCounter.incrementAndGet()
+        activeSessionToken = myToken
+        instanceSessionToken = myToken
+
         val notification = buildListeningNotification()
-        if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.Q) {
-            startForeground(
-                NOTIFICATION_ID,
-                notification,
-                ServiceInfo.FOREGROUND_SERVICE_TYPE_DATA_SYNC,
-            )
-        } else {
-            startForeground(NOTIFICATION_ID, notification)
+        try {
+            if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.UPSIDE_DOWN_CAKE) {
+                startForeground(
+                    NOTIFICATION_ID,
+                    notification,
+                    ServiceInfo.FOREGROUND_SERVICE_TYPE_REMOTE_MESSAGING,
+                )
+            } else {
+                startForeground(NOTIFICATION_ID, notification)
+            }
+        } catch (e: Exception) {
+            Log.e(TAG, "Unable to enter foreground mode for ParentListenerService", e)
+            if (activeSessionToken == myToken) activeSessionToken = 0L
+            stopSelf()
+            return START_NOT_STICKY
         }
+
+        registerConnectivityCallback()
+        ParentWatchdogReceiver.scheduleNext(applicationContext)
 
         val providedPairCode = intent?.getStringExtra(EXTRA_PAIR_CODE).orEmpty()
         serviceScope.launch {
             val prefs = prefsRepository.preferences.first()
             val pairCode = providedPairCode.ifBlank { prefs.activePairCode.orEmpty() }
-            if (pairCode.isBlank()) {
-                Log.w(TAG, "No pair code found for ParentListenerService; stopping.")
+            if (pairCode.isBlank() || !prefs.parentListeningEnabled) {
+                Log.w(TAG, "Parent listening disabled or pair code missing; stopping.")
                 stopListeningAndSelf()
                 return@launch
             }
-            prefsRepository.setParentListeningActive(true)
-            attachEventsListener(pairCode)
+            prefsMutex.withLock {
+                if (activeSessionToken == myToken) {
+                    prefsRepository.setParentListeningActive(true)
+                }
+            }
+            if (activeSessionToken == myToken) {
+                attachEventsListener(pairCode, myToken)
+            }
         }
 
         return START_STICKY
     }
 
-    private fun attachEventsListener(pairCode: String) {
+    override fun onTaskRemoved(rootIntent: Intent?) {
+        super.onTaskRemoved(rootIntent)
+        if (!explicitStopRequested) {
+            Log.i(TAG, "App removed from recents; scheduling immediate ParentWatchdog check/restart.")
+            ParentWatchdogReceiver.scheduleImmediateRestart(applicationContext)
+        }
+    }
+
+    override fun onTimeout(startId: Int, fgsType: Int) {
+        Log.w(TAG, "Parent FGS timeout reached (startId=$startId, type=$fgsType); scheduling watchdog & stopping.")
+        if (!explicitStopRequested) {
+            ParentWatchdogReceiver.scheduleImmediateRestart(applicationContext)
+        }
+        stopSelf()
+    }
+
+    private fun registerConnectivityCallback() {
+        if (networkCallback != null) return
+        val cm = getSystemService(Context.CONNECTIVITY_SERVICE) as? ConnectivityManager ?: return
+        val callback = object : ConnectivityManager.NetworkCallback() {
+            override fun onAvailable(network: Network) {
+                serviceScope.launch {
+                    journeyRepository.flushPendingHandledEvents(applicationContext, prefsRepository)
+                }
+            }
+        }
+        try {
+            cm.registerDefaultNetworkCallback(callback)
+            networkCallback = callback
+        } catch (e: Exception) {
+            Log.w(TAG, "Unable to register network callback in parent listener", e)
+        }
+    }
+
+    private fun unregisterConnectivityCallback() {
+        val callback = networkCallback ?: return
+        networkCallback = null
+        val cm = getSystemService(Context.CONNECTIVITY_SERVICE) as? ConnectivityManager ?: return
+        try {
+            cm.unregisterNetworkCallback(callback)
+        } catch (_: Exception) {
+        }
+    }
+
+    private fun attachEventsListener(pairCode: String, sessionToken: Long) {
         if (activePairCode == pairCode && listenerJob?.isActive == true) {
             return
         }
         activePairCode = pairCode
         listenerJob?.cancel()
         listenerJob = serviceScope.launch {
-            val uid = Firebase.auth.currentUser?.uid
+            var uid = Firebase.auth.currentUser?.uid
+            var authAttempts = 0
+            while (uid.isNullOrBlank() && authAttempts < 10 && isActive && activeSessionToken == sessionToken) {
+                delay(500L)
+                uid = Firebase.auth.currentUser?.uid
+                authAttempts++
+            }
             if (uid.isNullOrBlank()) {
                 Log.w(TAG, "User not signed in; cannot attach parent events listener.")
                 stopListeningAndSelf()
                 return@launch
             }
-            journeyRepository.observeUnhandledParentEvents(pairCode)
-                .catch { error ->
-                    Log.e(TAG, "Error listening to unhandled events for $pairCode", error)
-                }
-                .collect { unhandledEvents ->
-                    val nextEvent = unhandledEvents.firstOrNull()
-                    if (nextEvent != null) {
-                        IncomingCallController.startIncomingCall(
-                            context = applicationContext,
-                            pairCode = pairCode,
-                            event = nextEvent,
-                        )
+
+            val backoffDelaysMs = longArrayOf(2_000L, 5_000L, 15_000L, 30_000L, 60_000L)
+            var failureAttempt = 0
+            while (isActive && activeSessionToken == sessionToken) {
+                try {
+                    journeyRepository.flushPendingHandledEvents(applicationContext, prefsRepository)
+                    journeyRepository.observeUnhandledParentEvents(pairCode)
+                        .collect { unhandledEvents ->
+                            failureAttempt = 0
+                            if (unhandledEvents.isEmpty()) return@collect
+                            val unseenInSession = unhandledEvents.filter {
+                                it.id.isNotBlank() && !IncomingCallController.isEventSeenInSession(it.id)
+                            }
+                            if (unseenInSession.isEmpty()) return@collect
+                            val locallyHandled = prefsRepository.preferences.first().locallyHandledEventIds
+                            unseenInSession
+                                .filter { it.id !in locallyHandled }
+                                .forEach { event ->
+                                    IncomingCallController.startIncomingCall(
+                                        context = applicationContext,
+                                        pairCode = pairCode,
+                                        event = event,
+                                    )
+                                }
+                        }
+                } catch (e: CancellationException) {
+                    throw e
+                } catch (error: Exception) {
+                    if (Firebase.auth.currentUser == null) {
+                        Log.w(TAG, "Firebase user signed out while listening; stopping listener.")
+                        stopListeningAndSelf()
+                        break
                     }
+                    val delayMs = backoffDelaysMs[failureAttempt.coerceAtMost(backoffDelaysMs.lastIndex)]
+                    failureAttempt++
+                    Log.e(
+                        TAG,
+                        "Listener stream interrupted for $pairCode; retrying in ${delayMs}ms",
+                        error,
+                    )
+                    delay(delayMs)
                 }
+            }
         }
     }
 
     private fun stopListeningAndSelf() {
+        explicitStopRequested = true
+        val stoppingToken = instanceSessionToken
+        if (activeSessionToken == stoppingToken) {
+            activeSessionToken = 0L
+        }
         listenerJob?.cancel()
         listenerJob = null
         activePairCode = null
+        unregisterConnectivityCallback()
+        ParentWatchdogReceiver.cancel(applicationContext)
         serviceScope.launch {
-            prefsRepository.setParentListeningActive(false)
+            prefsMutex.withLock {
+                if (activeSessionToken == 0L || activeSessionToken == stoppingToken) {
+                    prefsRepository.setParentListeningActive(false)
+                }
+            }
             stopForeground(STOP_FOREGROUND_REMOVE)
             stopSelf()
         }
@@ -144,7 +270,7 @@ class ParentListenerService : Service() {
             PendingIntent.FLAG_UPDATE_CURRENT or PendingIntent.FLAG_IMMUTABLE,
         )
         return NotificationCompat.Builder(this, CHANNEL_ID)
-            .setSmallIcon(R.mipmap.ic_launcher)
+            .setSmallIcon(R.drawable.ic_stat_reachcall)
             .setContentTitle(getString(R.string.parent_listening_notification_title))
             .setContentText(getString(R.string.parent_listening_notification_text))
             .setOngoing(true)
@@ -154,11 +280,26 @@ class ParentListenerService : Service() {
     }
 
     override fun onDestroy() {
+        val destroyedToken = instanceSessionToken
+        val shouldClearActiveFlag = explicitStopRequested
         listenerJob?.cancel()
-        serviceScope.launch {
-            prefsRepository.setParentListeningActive(false)
-            serviceScope.cancel()
+        unregisterConnectivityCallback()
+        if (!shouldClearActiveFlag) {
+            ParentWatchdogReceiver.scheduleImmediateRestart(applicationContext)
         }
+        CoroutineScope(SupervisorJob() + Dispatchers.IO).launch {
+            withContext(NonCancellable) {
+                prefsMutex.withLock {
+                    if (activeSessionToken == 0L || activeSessionToken == destroyedToken) {
+                        activeSessionToken = 0L
+                        if (shouldClearActiveFlag) {
+                            prefsRepository.setParentListeningActive(false)
+                        }
+                    }
+                }
+            }
+        }
+        serviceScope.cancel()
         super.onDestroy()
     }
 
@@ -173,6 +314,12 @@ class ParentListenerService : Service() {
         const val ACTION_STOP_LISTENING = "com.example.action.STOP_PARENT_LISTENING"
         const val EXTRA_PAIR_CODE = "extra_pair_code"
 
+        private val sessionCounter = AtomicLong(0L)
+        private val prefsMutex = Mutex()
+
+        @Volatile
+        private var activeSessionToken: Long = 0L
+
         fun start(context: Context, pairCode: String) {
             val appContext = context.applicationContext
             val intent = Intent(appContext, ParentListenerService::class.java).apply {
@@ -184,6 +331,8 @@ class ParentListenerService : Service() {
 
         fun stop(context: Context) {
             val appContext = context.applicationContext
+            activeSessionToken = 0L
+            ParentWatchdogReceiver.cancel(appContext)
             val intent = Intent(appContext, ParentListenerService::class.java).apply {
                 action = ACTION_STOP_LISTENING
             }

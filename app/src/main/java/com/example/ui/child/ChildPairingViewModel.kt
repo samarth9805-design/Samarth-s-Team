@@ -9,10 +9,14 @@ import com.example.data.model.StopDocument
 import com.example.data.model.UserRole
 import com.example.data.repository.JourneyRepository
 import com.example.data.repository.PairingRepository
-import com.example.data.repository.UserPreferences
 import com.example.data.repository.UserPreferencesRepository
+import com.example.location.ArrivalProcessor
+import com.example.location.LocationHelper
+import com.example.receiver.ParentWatchdogReceiver
 import com.example.schedule.JourneyAlarmScheduler
 import com.example.service.JourneyTrackingService
+import com.example.service.ParentListenerService
+import com.example.service.TrackingTelemetry
 import com.google.firebase.firestore.FirebaseFirestoreException
 import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.Job
@@ -22,6 +26,7 @@ import kotlinx.coroutines.flow.asStateFlow
 import kotlinx.coroutines.flow.catch
 import kotlinx.coroutines.flow.combine
 import kotlinx.coroutines.flow.first
+import kotlinx.coroutines.flow.onEach
 import kotlinx.coroutines.flow.update
 import kotlinx.coroutines.launch
 
@@ -40,6 +45,10 @@ sealed interface ChildPairingUiState {
         val stops: List<StopDocument> = emptyList(),
         val trackingActive: Boolean = false,
         val activeJourneyId: String = "",
+        val completedJourneyId: String = "",
+        val triggeredStopIds: Set<String> = emptySet(),
+        val telemetry: TrackingTelemetry = TrackingTelemetry(),
+        val isCheckingGps: Boolean = false,
     ) : ChildPairingUiState
 }
 
@@ -53,6 +62,8 @@ class ChildPairingViewModel(
     private val _uiState = MutableStateFlow<ChildPairingUiState>(ChildPairingUiState.Checking)
     val uiState: StateFlow<ChildPairingUiState> = _uiState.asStateFlow()
 
+    private val manualTelemetryFlow = MutableStateFlow<TrackingTelemetry?>(null)
+    private val isCheckingGpsFlow = MutableStateFlow(false)
     private var observeJob: Job? = null
 
     init {
@@ -126,9 +137,11 @@ class ChildPairingViewModel(
     }
 
     fun leavePairing(context: Context) {
+        val appContext = context.applicationContext
         observeJob?.cancel()
-        JourneyAlarmScheduler.cancelAlarms(context.applicationContext)
-        JourneyTrackingService.stop(context.applicationContext)
+        JourneyAlarmScheduler.cancelAlarms(appContext)
+        JourneyTrackingService.stop(appContext)
+        ParentListenerService.stop(appContext)
         viewModelScope.launch {
             prefsRepository.clearTrackingState()
             prefsRepository.setActivePairCode(null, null)
@@ -140,9 +153,11 @@ class ChildPairingViewModel(
     }
 
     fun switchRole(context: Context, onSwitched: () -> Unit) {
+        val appContext = context.applicationContext
         observeJob?.cancel()
-        JourneyAlarmScheduler.cancelAlarms(context.applicationContext)
-        JourneyTrackingService.stop(context.applicationContext)
+        JourneyAlarmScheduler.cancelAlarms(appContext)
+        JourneyTrackingService.stop(appContext)
+        ParentListenerService.stop(appContext)
         viewModelScope.launch {
             prefsRepository.clearAllRoleAndPairing()
             onSwitched()
@@ -156,8 +171,32 @@ class ChildPairingViewModel(
             val stopsFlow = journeyRepository.observeStops(pairCode, isChild = true)
                 .catch { emit(emptyList()) }
 
-            combine(pairFlow, stopsFlow, prefsRepository.preferences) { pair, stops, prefs ->
-                Triple(pair, stops, prefs)
+            val remoteFlow = combine(pairFlow, stopsFlow) { pair, stops -> pair to stops }
+                .onEach { (pair, stops) ->
+                    if (pair != null && pair.childUserId == currentUserId) {
+                        prefsRepository.syncPairRouteSnapshot(pair, stops)
+                    }
+                }
+
+            val liveTelemetryFlow = combine(
+                JourneyTrackingService.telemetry,
+                manualTelemetryFlow,
+                isCheckingGpsFlow,
+            ) { serviceTelemetry, manualTelemetry, checkingGps ->
+                val latestTelemetry = when {
+                    manualTelemetry == null -> serviceTelemetry
+                    manualTelemetry.lastFixTimestampMillis >= serviceTelemetry.lastFixTimestampMillis -> manualTelemetry
+                    else -> serviceTelemetry
+                }
+                latestTelemetry to checkingGps
+            }
+
+            combine(
+                remoteFlow,
+                prefsRepository.preferences,
+                liveTelemetryFlow,
+            ) { (pair, stops), prefs, (telemetry, checkingGps) ->
+                DataTuple(pair, stops, prefs, telemetry, checkingGps)
             }
                 .catch { error ->
                     val firestoreError = generateSequence(error) { it.cause }
@@ -173,14 +212,18 @@ class ChildPairingViewModel(
                         )
                     )
                 }
-                .collect { (pair, stops, prefs) ->
+                .collect { data ->
+                    val pair = data.pair
                     if (pair != null && pair.childUserId == currentUserId) {
-                        prefsRepository.syncPairRouteSnapshot(pair, stops)
                         _uiState.value = ChildPairingUiState.Paired(
                             pair = pair,
-                            stops = stops,
-                            trackingActive = prefs.trackingActive,
-                            activeJourneyId = prefs.activeJourneyId,
+                            stops = data.stops,
+                            trackingActive = data.prefs.trackingActive,
+                            activeJourneyId = data.prefs.activeJourneyId,
+                            completedJourneyId = data.prefs.completedJourneyId,
+                            triggeredStopIds = data.prefs.triggeredStopIds,
+                            telemetry = data.telemetry,
+                            isCheckingGps = data.isCheckingGps,
                         )
                     } else {
                         prefsRepository.clearTrackingState()
@@ -193,6 +236,93 @@ class ChildPairingViewModel(
                 }
         }
     }
+
+    fun ensureSinglePhoneParentAlerts(context: Context, pair: PairDocument) {
+        if (pair.parentUserId != currentUserId || pair.id.isBlank()) return
+        val appContext = context.applicationContext
+        viewModelScope.launch {
+            val prefs = prefsRepository.preferences.first()
+            if (prefs.parentListeningEnabled) {
+                ParentWatchdogReceiver.scheduleNext(appContext)
+                runCatching { ParentListenerService.start(appContext, pair.id) }
+            }
+        }
+    }
+
+    fun checkCurrentLocation(context: Context) {
+        val appContext = context.applicationContext
+        if (isCheckingGpsFlow.value) return
+        viewModelScope.launch {
+            isCheckingGpsFlow.value = true
+            try {
+                val locEnabled = LocationHelper.isLocationServicesEnabled(appContext)
+                val result = LocationHelper.fetchCurrentCoordinates(appContext)
+                val fix = result.getOrNull()
+                if (fix != null) {
+                    manualTelemetryFlow.value = TrackingTelemetry(
+                        lastLatitude = fix.first,
+                        lastLongitude = fix.second,
+                        lastFixTimestampMillis = System.currentTimeMillis(),
+                        locationServicesEnabled = locEnabled,
+                        statusNote = null,
+                    )
+                    val prefs = prefsRepository.preferences.first()
+                    if (prefs.trackingActive) {
+                        ArrivalProcessor.processLocationOrGeofences(
+                            context = appContext,
+                            latitude = fix.first,
+                            longitude = fix.second,
+                        )
+                    }
+                } else {
+                    val prev = manualTelemetryFlow.value ?: JourneyTrackingService.telemetry.value
+                    manualTelemetryFlow.value = prev.copy(
+                        lastFixTimestampMillis = System.currentTimeMillis(),
+                        locationServicesEnabled = locEnabled,
+                        statusNote = result.exceptionOrNull()?.message
+                            ?: "Unable to obtain GPS fix.",
+                    )
+                }
+            } finally {
+                isCheckingGpsFlow.value = false
+            }
+        }
+    }
+
+    fun onForegroundLocationFix(
+        context: Context,
+        latitude: Double,
+        longitude: Double,
+        accuracyMeters: Float?,
+    ) {
+        val appContext = context.applicationContext
+        manualTelemetryFlow.value = TrackingTelemetry(
+            lastLatitude = latitude,
+            lastLongitude = longitude,
+            accuracyMeters = accuracyMeters,
+            lastFixTimestampMillis = System.currentTimeMillis(),
+            locationServicesEnabled = LocationHelper.isLocationServicesEnabled(appContext),
+            statusNote = null,
+        )
+        viewModelScope.launch {
+            val prefs = prefsRepository.preferences.first()
+            if (prefs.trackingActive) {
+                ArrivalProcessor.processLocationOrGeofences(
+                    context = appContext,
+                    latitude = latitude,
+                    longitude = longitude,
+                )
+            }
+        }
+    }
+
+    private data class DataTuple(
+        val pair: PairDocument?,
+        val stops: List<StopDocument>,
+        val prefs: com.example.data.repository.UserPreferences,
+        val telemetry: TrackingTelemetry,
+        val isCheckingGps: Boolean,
+    )
 
     private inline fun updateForm(transform: (ChildPairingFormState) -> ChildPairingFormState) {
         _uiState.update { state ->

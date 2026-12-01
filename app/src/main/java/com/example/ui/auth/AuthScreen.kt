@@ -146,18 +146,18 @@ fun AuthScreen(
                     ) {
                         FeatureHighlightRow(
                             icon = Icons.Filled.Schedule,
-                            title = "Schedule-bound privacy",
-                            subtitle = "Tracking only activates during your chosen commute window.",
+                            title = stringResource(R.string.auth_feature_schedule_title),
+                            subtitle = stringResource(R.string.auth_feature_schedule_desc),
                         )
                         FeatureHighlightRow(
                             icon = Icons.Filled.NotificationsActive,
-                            title = "Stop-by-stop arrival alerts",
-                            subtitle = "Each predefined stop triggers a single alert per journey.",
+                            title = stringResource(R.string.auth_feature_stops_title),
+                            subtitle = stringResource(R.string.auth_feature_stops_desc),
                         )
                         FeatureHighlightRow(
                             icon = Icons.Filled.RecordVoiceOver,
-                            title = "Spoken call-style updates",
-                            subtitle = "Rings the parent's phone and speaks the stop update aloud.",
+                            title = stringResource(R.string.auth_feature_voice_title),
+                            subtitle = stringResource(R.string.auth_feature_voice_desc),
                         )
                     }
                 }

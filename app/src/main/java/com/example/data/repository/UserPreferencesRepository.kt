@@ -28,6 +28,23 @@ private val Context.reachCallDataStore: DataStore<Preferences> by preferencesDat
     name = "reachcall_preferences"
 )
 
+data class PendingArrivalEvent(
+    val pairCode: String,
+    val parentUserId: String,
+    val childName: String,
+    val journeyId: String,
+    val stopId: String,
+    val stopName: String,
+    val endMillis: Long,
+) {
+    val eventId: String get() = "${journeyId}_${stopId}"
+}
+
+data class PendingHandledEvent(
+    val pairCode: String,
+    val eventId: String,
+)
+
 data class UserPreferences(
     val role: UserRole = UserRole.UNSELECTED,
     val activePairCode: String? = null,
@@ -38,7 +55,10 @@ data class UserPreferences(
     val activeJourneyId: String = "",
     val completedJourneyId: String = "",
     val activeJourneyEndMillis: Long = 0L,
+    val trackingStartedAtMillis: Long = 0L,
+    val startedInsideHome: Boolean = false,
     val triggeredStopIds: Set<String> = emptySet(),
+    val pendingArrivalEvents: List<PendingArrivalEvent> = emptyList(),
     val homeName: String = "",
     val homeLatitude: Double? = null,
     val homeLongitude: Double? = null,
@@ -47,6 +67,8 @@ data class UserPreferences(
     val cachedStops: List<CachedStop> = emptyList(),
     val parentListeningEnabled: Boolean = true,
     val parentListeningActive: Boolean = false,
+    val locallyHandledEventIds: Set<String> = emptySet(),
+    val pendingHandledEvents: List<PendingHandledEvent> = emptyList(),
 )
 
 class UserPreferencesRepository(private val context: Context) {
@@ -61,7 +83,10 @@ class UserPreferencesRepository(private val context: Context) {
         val ACTIVE_JOURNEY_ID = stringPreferencesKey("active_journey_id")
         val COMPLETED_JOURNEY_ID = stringPreferencesKey("completed_journey_id")
         val ACTIVE_JOURNEY_END_MILLIS = longPreferencesKey("active_journey_end_millis")
+        val TRACKING_STARTED_AT_MILLIS = longPreferencesKey("tracking_started_at_millis")
+        val STARTED_INSIDE_HOME = booleanPreferencesKey("started_inside_home")
         val TRIGGERED_STOP_IDS = stringSetPreferencesKey("triggered_stop_ids")
+        val PENDING_ARRIVAL_EVENTS_JSON = stringPreferencesKey("pending_arrival_events_json")
         val HOME_NAME = stringPreferencesKey("home_name")
         val HOME_LAT = doublePreferencesKey("home_lat")
         val HOME_LNG = doublePreferencesKey("home_lng")
@@ -73,6 +98,8 @@ class UserPreferencesRepository(private val context: Context) {
         val CACHED_STOPS_JSON = stringPreferencesKey("cached_stops_json")
         val PARENT_LISTENING_ENABLED = booleanPreferencesKey("parent_listening_enabled")
         val PARENT_LISTENING_ACTIVE = booleanPreferencesKey("parent_listening_active")
+        val LOCALLY_HANDLED_EVENT_IDS = stringSetPreferencesKey("locally_handled_event_ids")
+        val PENDING_HANDLED_EVENTS_JSON = stringPreferencesKey("pending_handled_events_json")
     }
 
     val preferences: Flow<UserPreferences> = context.applicationContext.reachCallDataStore.data
@@ -100,7 +127,10 @@ class UserPreferencesRepository(private val context: Context) {
                 activeJourneyId = prefs[Keys.ACTIVE_JOURNEY_ID].orEmpty(),
                 completedJourneyId = prefs[Keys.COMPLETED_JOURNEY_ID].orEmpty(),
                 activeJourneyEndMillis = prefs[Keys.ACTIVE_JOURNEY_END_MILLIS] ?: 0L,
+                trackingStartedAtMillis = prefs[Keys.TRACKING_STARTED_AT_MILLIS] ?: 0L,
+                startedInsideHome = prefs[Keys.STARTED_INSIDE_HOME] ?: false,
                 triggeredStopIds = prefs[Keys.TRIGGERED_STOP_IDS] ?: emptySet(),
+                pendingArrivalEvents = parsePendingArrivalEventsJson(prefs[Keys.PENDING_ARRIVAL_EVENTS_JSON]),
                 homeName = prefs[Keys.HOME_NAME].orEmpty(),
                 homeLatitude = prefs[Keys.HOME_LAT],
                 homeLongitude = prefs[Keys.HOME_LNG],
@@ -114,6 +144,8 @@ class UserPreferencesRepository(private val context: Context) {
                 cachedStops = parseStopsJson(prefs[Keys.CACHED_STOPS_JSON]),
                 parentListeningEnabled = prefs[Keys.PARENT_LISTENING_ENABLED] ?: true,
                 parentListeningActive = prefs[Keys.PARENT_LISTENING_ACTIVE] ?: false,
+                locallyHandledEventIds = prefs[Keys.LOCALLY_HANDLED_EVENT_IDS] ?: emptySet(),
+                pendingHandledEvents = parsePendingHandledEventsJson(prefs[Keys.PENDING_HANDLED_EVENTS_JSON]),
             )
         }
 
@@ -186,15 +218,35 @@ class UserPreferencesRepository(private val context: Context) {
         }
     }
 
-    suspend fun setTrackingStarted(journeyId: String, endMillis: Long) {
+    suspend fun setTrackingStarted(
+        journeyId: String,
+        endMillis: Long,
+        startedInsideHome: Boolean = false,
+    ) {
         context.applicationContext.reachCallDataStore.edit { prefs ->
             val previousJourney = prefs[Keys.ACTIVE_JOURNEY_ID]
             prefs[Keys.TRACKING_ACTIVE] = true
             prefs[Keys.ACTIVE_JOURNEY_ID] = journeyId
             prefs[Keys.ACTIVE_JOURNEY_END_MILLIS] = endMillis
+            prefs[Keys.TRACKING_STARTED_AT_MILLIS] = System.currentTimeMillis()
             if (previousJourney != journeyId) {
                 prefs[Keys.TRIGGERED_STOP_IDS] = emptySet()
+                prefs[Keys.STARTED_INSIDE_HOME] = startedInsideHome
+            } else if (startedInsideHome) {
+                prefs[Keys.STARTED_INSIDE_HOME] = true
             }
+        }
+    }
+
+    suspend fun setStartedInsideHome(inside: Boolean) {
+        context.applicationContext.reachCallDataStore.edit { prefs ->
+            prefs[Keys.STARTED_INSIDE_HOME] = inside
+        }
+    }
+
+    suspend fun clearCompletedJourneyId() {
+        context.applicationContext.reachCallDataStore.edit { prefs ->
+            prefs.remove(Keys.COMPLETED_JOURNEY_ID)
         }
     }
 
@@ -202,6 +254,27 @@ class UserPreferencesRepository(private val context: Context) {
         context.applicationContext.reachCallDataStore.edit { prefs ->
             val existing = prefs[Keys.TRIGGERED_STOP_IDS] ?: emptySet()
             prefs[Keys.TRIGGERED_STOP_IDS] = existing + stopId
+        }
+    }
+
+    suspend fun enqueuePendingArrivalEvent(event: PendingArrivalEvent) {
+        context.applicationContext.reachCallDataStore.edit { prefs ->
+            val existing = parsePendingArrivalEventsJson(prefs[Keys.PENDING_ARRIVAL_EVENTS_JSON])
+                .filterNot { it.eventId == event.eventId && it.pairCode == event.pairCode }
+            val updated = (existing + event).takeLast(30)
+            prefs[Keys.PENDING_ARRIVAL_EVENTS_JSON] = encodePendingArrivalEventsJson(updated)
+        }
+    }
+
+    suspend fun removePendingArrivalEvent(pairCode: String, eventId: String) {
+        context.applicationContext.reachCallDataStore.edit { prefs ->
+            val existing = parsePendingArrivalEventsJson(prefs[Keys.PENDING_ARRIVAL_EVENTS_JSON])
+            val filtered = existing.filterNot { it.pairCode == pairCode && it.eventId == eventId }
+            if (filtered.isEmpty()) {
+                prefs.remove(Keys.PENDING_ARRIVAL_EVENTS_JSON)
+            } else {
+                prefs[Keys.PENDING_ARRIVAL_EVENTS_JSON] = encodePendingArrivalEventsJson(filtered)
+            }
         }
     }
 
@@ -213,6 +286,8 @@ class UserPreferencesRepository(private val context: Context) {
             prefs[Keys.TRACKING_ACTIVE] = false
             prefs.remove(Keys.ACTIVE_JOURNEY_ID)
             prefs.remove(Keys.ACTIVE_JOURNEY_END_MILLIS)
+            prefs.remove(Keys.TRACKING_STARTED_AT_MILLIS)
+            prefs.remove(Keys.STARTED_INSIDE_HOME)
             prefs.remove(Keys.TRIGGERED_STOP_IDS)
         }
     }
@@ -222,6 +297,8 @@ class UserPreferencesRepository(private val context: Context) {
             prefs[Keys.TRACKING_ACTIVE] = false
             prefs.remove(Keys.ACTIVE_JOURNEY_ID)
             prefs.remove(Keys.ACTIVE_JOURNEY_END_MILLIS)
+            prefs.remove(Keys.TRACKING_STARTED_AT_MILLIS)
+            prefs.remove(Keys.STARTED_INSIDE_HOME)
             prefs.remove(Keys.TRIGGERED_STOP_IDS)
         }
     }
@@ -238,6 +315,37 @@ class UserPreferencesRepository(private val context: Context) {
         }
     }
 
+    suspend fun markEventLocallyHandled(eventId: String) {
+        if (eventId.isBlank()) return
+        context.applicationContext.reachCallDataStore.edit { prefs ->
+            val existing = prefs[Keys.LOCALLY_HANDLED_EVENT_IDS] ?: emptySet()
+            val bounded = (existing.toList() + eventId).distinct().takeLast(60).toSet()
+            prefs[Keys.LOCALLY_HANDLED_EVENT_IDS] = bounded
+        }
+    }
+
+    suspend fun enqueuePendingHandledEvent(pairCode: String, eventId: String) {
+        if (pairCode.isBlank() || eventId.isBlank()) return
+        context.applicationContext.reachCallDataStore.edit { prefs ->
+            val existing = parsePendingHandledEventsJson(prefs[Keys.PENDING_HANDLED_EVENTS_JSON])
+                .filterNot { it.pairCode == pairCode && it.eventId == eventId }
+            val updated = (existing + PendingHandledEvent(pairCode, eventId)).takeLast(40)
+            prefs[Keys.PENDING_HANDLED_EVENTS_JSON] = encodePendingHandledEventsJson(updated)
+        }
+    }
+
+    suspend fun removePendingHandledEvent(pairCode: String, eventId: String) {
+        context.applicationContext.reachCallDataStore.edit { prefs ->
+            val existing = parsePendingHandledEventsJson(prefs[Keys.PENDING_HANDLED_EVENTS_JSON])
+            val filtered = existing.filterNot { it.pairCode == pairCode && it.eventId == eventId }
+            if (filtered.isEmpty()) {
+                prefs.remove(Keys.PENDING_HANDLED_EVENTS_JSON)
+            } else {
+                prefs[Keys.PENDING_HANDLED_EVENTS_JSON] = encodePendingHandledEventsJson(filtered)
+            }
+        }
+    }
+
     suspend fun clearAllRoleAndPairing() {
         context.applicationContext.reachCallDataStore.edit { prefs ->
             prefs[Keys.USER_ROLE] = UserRole.UNSELECTED.name
@@ -249,7 +357,10 @@ class UserPreferencesRepository(private val context: Context) {
             prefs.remove(Keys.ACTIVE_JOURNEY_ID)
             prefs.remove(Keys.COMPLETED_JOURNEY_ID)
             prefs.remove(Keys.ACTIVE_JOURNEY_END_MILLIS)
+            prefs.remove(Keys.TRACKING_STARTED_AT_MILLIS)
+            prefs.remove(Keys.STARTED_INSIDE_HOME)
             prefs.remove(Keys.TRIGGERED_STOP_IDS)
+            prefs.remove(Keys.PENDING_ARRIVAL_EVENTS_JSON)
             prefs.remove(Keys.HOME_NAME)
             prefs.remove(Keys.HOME_LAT)
             prefs.remove(Keys.HOME_LNG)
@@ -261,6 +372,8 @@ class UserPreferencesRepository(private val context: Context) {
             prefs.remove(Keys.CACHED_STOPS_JSON)
             prefs[Keys.PARENT_LISTENING_ENABLED] = true
             prefs[Keys.PARENT_LISTENING_ACTIVE] = false
+            prefs.remove(Keys.LOCALLY_HANDLED_EVENT_IDS)
+            prefs.remove(Keys.PENDING_HANDLED_EVENTS_JSON)
         }
     }
 
@@ -299,6 +412,88 @@ class UserPreferencesRepository(private val context: Context) {
                                 radiusMeters = obj.optDouble("radius", 150.0),
                             )
                         )
+                    }
+                }
+            }
+        } catch (_: Exception) {
+            emptyList()
+        }
+    }
+
+    private fun encodePendingArrivalEventsJson(events: List<PendingArrivalEvent>): String {
+        val array = JSONArray()
+        events.forEach { item ->
+            array.put(
+                JSONObject().apply {
+                    put("pairCode", item.pairCode)
+                    put("parentUserId", item.parentUserId)
+                    put("childName", item.childName)
+                    put("journeyId", item.journeyId)
+                    put("stopId", item.stopId)
+                    put("stopName", item.stopName)
+                    put("endMillis", item.endMillis)
+                }
+            )
+        }
+        return array.toString()
+    }
+
+    private fun parsePendingArrivalEventsJson(raw: String?): List<PendingArrivalEvent> {
+        if (raw.isNullOrBlank()) return emptyList()
+        return try {
+            val array = JSONArray(raw)
+            buildList {
+                for (i in 0 until array.length()) {
+                    val obj = array.optJSONObject(i) ?: continue
+                    val pairCode = obj.optString("pairCode")
+                    val parentUserId = obj.optString("parentUserId")
+                    val journeyId = obj.optString("journeyId")
+                    val stopId = obj.optString("stopId")
+                    val stopName = obj.optString("stopName")
+                    if (pairCode.isNotBlank() && parentUserId.isNotBlank() && journeyId.isNotBlank() && stopId.isNotBlank()) {
+                        add(
+                            PendingArrivalEvent(
+                                pairCode = pairCode,
+                                parentUserId = parentUserId,
+                                childName = obj.optString("childName", "Your child"),
+                                journeyId = journeyId,
+                                stopId = stopId,
+                                stopName = stopName.ifBlank { "Stop" },
+                                endMillis = obj.optLong("endMillis", 0L),
+                            )
+                        )
+                    }
+                }
+            }
+        } catch (_: Exception) {
+            emptyList()
+        }
+    }
+
+    private fun encodePendingHandledEventsJson(events: List<PendingHandledEvent>): String {
+        val array = JSONArray()
+        events.forEach { item ->
+            array.put(
+                JSONObject().apply {
+                    put("pairCode", item.pairCode)
+                    put("eventId", item.eventId)
+                }
+            )
+        }
+        return array.toString()
+    }
+
+    private fun parsePendingHandledEventsJson(raw: String?): List<PendingHandledEvent> {
+        if (raw.isNullOrBlank()) return emptyList()
+        return try {
+            val array = JSONArray(raw)
+            buildList {
+                for (i in 0 until array.length()) {
+                    val obj = array.optJSONObject(i) ?: continue
+                    val pairCode = obj.optString("pairCode")
+                    val eventId = obj.optString("eventId")
+                    if (pairCode.isNotBlank() && eventId.isNotBlank()) {
+                        add(PendingHandledEvent(pairCode = pairCode, eventId = eventId))
                     }
                 }
             }

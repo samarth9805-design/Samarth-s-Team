@@ -4,7 +4,6 @@ import android.content.Context
 import android.util.Log
 import androidx.lifecycle.ViewModel
 import androidx.lifecycle.viewModelScope
-import com.example.data.model.JourneyEventDocument
 import com.example.data.model.PairDocument
 import com.example.data.model.UserRole
 import com.example.data.repository.JourneyRepository
@@ -30,7 +29,6 @@ sealed interface ParentPairingUiState {
         val pair: PairDocument,
         val isListeningActive: Boolean,
         val isListeningEnabled: Boolean,
-        val recentEvents: List<JourneyEventDocument>,
     ) : ParentPairingUiState
 
     data class Error(val message: String) : ParentPairingUiState
@@ -104,8 +102,8 @@ class ParentPairingViewModel(
     fun ensureListenerSynced(context: Context, pairCode: String) {
         viewModelScope.launch {
             val prefs = prefsRepository.preferences.first()
-            if (prefs.parentListeningEnabled && !prefs.parentListeningActive) {
-                ParentListenerService.start(context, pairCode)
+            if (prefs.parentListeningEnabled) {
+                runCatching { ParentListenerService.start(context, pairCode) }
             }
         }
     }
@@ -141,22 +139,11 @@ class ParentPairingViewModel(
         activeCode = pairCode
         observeJob?.cancel()
         observeJob = viewModelScope.launch {
-            val historyFlow = journeyRepository.observeParentEventsHistory(pairCode)
-                .catch { error ->
-                    val firestoreError = generateSequence(error) { it.cause }
-                        .filterIsInstance<FirebaseFirestoreException>()
-                        .firstOrNull()
-                    if (firestoreError == null && error is CancellationException) throw error
-                    Log.w(TAG, "Error observing event history for $pairCode", error)
-                    emit(emptyList())
-                }
-
             combine(
                 pairingRepository.observePair(pairCode),
                 prefsRepository.preferences,
-                historyFlow,
-            ) { pair, prefs, events ->
-                Triple(pair, prefs, events)
+            ) { pair, prefs ->
+                pair to prefs
             }
                 .catch { error ->
                     val firestoreError = generateSequence(error) { it.cause }
@@ -169,7 +156,7 @@ class ParentPairingViewModel(
                         rootError.message ?: "Failed to sync pairing status."
                     )
                 }
-                .collect { (pair, prefs, events) ->
+                .collect { (pair, prefs) ->
                     if (pair == null) {
                         if (fallbackCreateIfMissing) {
                             prefsRepository.setActivePairCode(null, "")
@@ -185,7 +172,6 @@ class ParentPairingViewModel(
                             pair = pair,
                             isListeningActive = prefs.parentListeningActive,
                             isListeningEnabled = prefs.parentListeningEnabled,
-                            recentEvents = events,
                         )
                     } else {
                         _uiState.value = ParentPairingUiState.WaitingForChild(pair.id.ifBlank { pairCode })

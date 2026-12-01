@@ -6,6 +6,7 @@ import android.os.Build
 import android.os.Bundle
 import android.view.WindowManager
 import androidx.activity.ComponentActivity
+import androidx.activity.compose.BackHandler
 import androidx.activity.compose.setContent
 import androidx.activity.enableEdgeToEdge
 import androidx.compose.animation.core.RepeatMode
@@ -75,6 +76,12 @@ class IncomingCallActivity : ComponentActivity() {
             ReachCallTheme(darkTheme = true) {
                 val callState by IncomingCallController.callState.collectAsStateWithLifecycle()
 
+                LaunchedEffect(callState?.audioStreamType) {
+                    callState?.audioStreamType?.let { stream ->
+                        volumeControlStream = stream
+                    }
+                }
+
                 LaunchedEffect(callState?.phase) {
                     if (callState == null || callState?.phase == CallPhase.ENDED) {
                         IncomingCallController.acknowledgeUiClosed()
@@ -84,6 +91,13 @@ class IncomingCallActivity : ComponentActivity() {
 
                 val activeState = callState
                 if (activeState != null && activeState.phase != CallPhase.ENDED) {
+                    BackHandler {
+                        IncomingCallController.declineOrHangUp(
+                            context = this,
+                            pairCodeOverride = activeState.pairCode,
+                            eventIdOverride = activeState.eventId,
+                        )
+                    }
                     IncomingCallScreen(
                         state = activeState,
                         onAnswer = {
@@ -101,12 +115,16 @@ class IncomingCallActivity : ComponentActivity() {
                                 pairCodeOverride = activeState.pairCode,
                                 eventIdOverride = activeState.eventId,
                             )
-                            finish()
                         },
                     )
                 }
             }
         }
+    }
+
+    override fun onResume() {
+        super.onResume()
+        IncomingCallController.ensureRingingFeedbackOnForeground(this)
     }
 
     override fun onNewIntent(intent: Intent) {
@@ -118,13 +136,33 @@ class IncomingCallActivity : ComponentActivity() {
     private fun handleIncomingIntent(intent: Intent?) {
         if (intent == null) return
         val autoAnswer = intent.getBooleanExtra(EXTRA_AUTO_ANSWER, false)
+        val pairCode = intent.getStringExtra(EXTRA_PAIR_CODE)
+        val eventId = intent.getStringExtra(EXTRA_EVENT_ID)
+        val childName = intent.getStringExtra(EXTRA_CHILD_NAME)
+        val stopName = intent.getStringExtra(EXTRA_STOP_NAME)
         if (autoAnswer) {
             IncomingCallController.answerCall(
                 context = this,
-                pairCode = intent.getStringExtra(EXTRA_PAIR_CODE),
-                eventId = intent.getStringExtra(EXTRA_EVENT_ID),
-                childName = intent.getStringExtra(EXTRA_CHILD_NAME),
-                stopName = intent.getStringExtra(EXTRA_STOP_NAME),
+                pairCode = pairCode,
+                eventId = eventId,
+                childName = childName,
+                stopName = stopName,
+            )
+        } else if (IncomingCallController.callState.value == null &&
+            !pairCode.isNullOrBlank() &&
+            !eventId.isNullOrBlank() &&
+            !IncomingCallController.isEventSeenInSession(eventId)
+        ) {
+            IncomingCallController.startIncomingCall(
+                context = this,
+                pairCode = pairCode,
+                event = com.example.data.model.JourneyEventDocument(
+                    id = eventId,
+                    childName = childName.orEmpty(),
+                    stopName = stopName.orEmpty(),
+                    handled = false,
+                ),
+                delayMillis = 0L,
             )
         }
     }
@@ -160,7 +198,9 @@ class IncomingCallActivity : ComponentActivity() {
             autoAnswer: Boolean,
         ): Intent {
             return Intent(context, IncomingCallActivity::class.java).apply {
-                flags = Intent.FLAG_ACTIVITY_NEW_TASK or Intent.FLAG_ACTIVITY_CLEAR_TOP
+                flags = Intent.FLAG_ACTIVITY_NEW_TASK or
+                    Intent.FLAG_ACTIVITY_CLEAR_TOP or
+                    Intent.FLAG_ACTIVITY_SINGLE_TOP
                 putExtra(EXTRA_PAIR_CODE, pairCode)
                 putExtra(EXTRA_EVENT_ID, eventId)
                 putExtra(EXTRA_CHILD_NAME, childName)
@@ -234,28 +274,42 @@ private fun IncomingCallScreen(
                     )
                 }
 
-                // Center Caller Card: Avatar, Child Name, Stop Crossed, and Spoken Prompt
+                // Center Caller Card: Avatar with concentric pulse halo, Child Name, Stop Crossed, and Spoken Prompt
                 Column(
                     horizontalAlignment = Alignment.CenterHorizontally,
                     verticalArrangement = Arrangement.spacedBy(18.dp),
                 ) {
                     Box(
-                        modifier = Modifier
-                            .size(124.dp)
-                            .scale(if (state.phase == CallPhase.RINGING || state.phase == CallPhase.SPEAKING) pulseScale else 1f)
-                            .background(MaterialTheme.colorScheme.primaryContainer, CircleShape),
+                        modifier = Modifier.size(164.dp),
                         contentAlignment = Alignment.Center,
                     ) {
-                        Icon(
-                            imageVector = if (state.phase == CallPhase.SPEAKING) {
-                                Icons.Filled.GraphicEq
-                            } else {
-                                Icons.Filled.Person
-                            },
-                            contentDescription = null,
-                            tint = MaterialTheme.colorScheme.primary,
-                            modifier = Modifier.size(58.dp),
+                        Box(
+                            modifier = Modifier
+                                .size(156.dp)
+                                .scale(if (state.phase == CallPhase.RINGING || state.phase == CallPhase.SPEAKING) pulseScale else 1f)
+                                .background(
+                                    MaterialTheme.colorScheme.primaryContainer.copy(alpha = 0.35f),
+                                    CircleShape,
+                                ),
                         )
+                        Box(
+                            modifier = Modifier
+                                .size(124.dp)
+                                .scale(if (state.phase == CallPhase.RINGING || state.phase == CallPhase.SPEAKING) pulseScale else 1f)
+                                .background(MaterialTheme.colorScheme.primaryContainer, CircleShape),
+                            contentAlignment = Alignment.Center,
+                        ) {
+                            Icon(
+                                imageVector = if (state.phase == CallPhase.SPEAKING) {
+                                    Icons.Filled.GraphicEq
+                                } else {
+                                    Icons.Filled.Person
+                                },
+                                contentDescription = null,
+                                tint = MaterialTheme.colorScheme.primary,
+                                modifier = Modifier.size(58.dp),
+                            )
+                        }
                     }
 
                     Text(
@@ -302,6 +356,32 @@ private fun IncomingCallScreen(
                                 textAlign = TextAlign.Center,
                                 modifier = Modifier.padding(18.dp),
                             )
+                        }
+                    } else {
+                        Column(
+                            horizontalAlignment = Alignment.CenterHorizontally,
+                            verticalArrangement = Arrangement.spacedBy(10.dp),
+                        ) {
+                            Text(
+                                text = stringResource(R.string.incoming_call_answer_hint),
+                                style = MaterialTheme.typography.bodyMedium,
+                                color = MaterialTheme.colorScheme.onSurfaceVariant,
+                                textAlign = TextAlign.Center,
+                            )
+                            if (state.isDeviceAudioMuted) {
+                                Surface(
+                                    color = MaterialTheme.colorScheme.errorContainer,
+                                    shape = RoundedCornerShape(12.dp),
+                                ) {
+                                    Text(
+                                        text = stringResource(R.string.incoming_call_volume_muted_hint),
+                                        style = MaterialTheme.typography.labelMedium,
+                                        color = MaterialTheme.colorScheme.onErrorContainer,
+                                        textAlign = TextAlign.Center,
+                                        modifier = Modifier.padding(horizontal = 14.dp, vertical = 8.dp),
+                                    )
+                                }
+                            }
                         }
                     }
                 }

@@ -13,6 +13,7 @@ import com.example.data.repository.UserPreferences
 import com.example.data.repository.UserPreferencesRepository
 import com.example.location.LocationHelper
 import com.example.schedule.JourneyAlarmScheduler
+import com.example.service.JourneyTrackingService
 import com.google.firebase.firestore.FirebaseFirestoreException
 import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.flow.MutableStateFlow
@@ -20,6 +21,7 @@ import kotlinx.coroutines.flow.SharingStarted
 import kotlinx.coroutines.flow.StateFlow
 import kotlinx.coroutines.flow.catch
 import kotlinx.coroutines.flow.combine
+import kotlinx.coroutines.flow.first
 import kotlinx.coroutines.flow.onEach
 import kotlinx.coroutines.flow.stateIn
 import kotlinx.coroutines.flow.update
@@ -75,12 +77,18 @@ class ChildSetupViewModel(
             emit(emptyList())
         }
 
+    private val remoteFlow = combine(pairFlow, stopsFlow) { pair, stops -> pair to stops }
+        .onEach { (pair, stops) ->
+            if (pair != null && pair.childUserId == currentUserId) {
+                prefsRepository.syncPairRouteSnapshot(pair, stops)
+            }
+        }
+
     val uiState: StateFlow<ChildSetupUiState> = combine(
-        pairFlow,
-        stopsFlow,
+        remoteFlow,
         prefsRepository.preferences,
         actionStatus,
-    ) { pair, stops, prefs, status ->
+    ) { (pair, stops), prefs, status ->
         ChildSetupUiState(
             isLoading = pair == null && status.errorMessage == null,
             pair = pair,
@@ -91,12 +99,6 @@ class ChildSetupViewModel(
             errorMessage = status.errorMessage,
         )
     }
-        .onEach { state ->
-            val pair = state.pair
-            if (pair != null && pair.childUserId == currentUserId) {
-                prefsRepository.syncPairRouteSnapshot(pair, state.stops)
-            }
-        }
         .stateIn(
             scope = viewModelScope,
             started = SharingStarted.WhileSubscribed(5000L),
@@ -104,11 +106,13 @@ class ChildSetupViewModel(
         )
 
     fun saveHomeLocation(
+        context: Context,
         name: String,
         latitude: Double,
         longitude: Double,
         radiusMeters: Double,
     ) {
+        val appContext = context.applicationContext
         viewModelScope.launch {
             actionStatus.update { it.copy(isSaving = true, errorMessage = null, statusMessage = null) }
             val result = journeyRepository.saveHomeLocation(
@@ -120,6 +124,18 @@ class ChildSetupViewModel(
             )
             result.fold(
                 onSuccess = {
+                    uiState.value.pair?.let { pair ->
+                        prefsRepository.syncPairRouteSnapshot(
+                            pair.copy(
+                                homeName = name.trim().ifBlank { "Home" }.take(80),
+                                homeLatitude = latitude,
+                                homeLongitude = longitude,
+                                homeRadiusMeters = radiusMeters.coerceIn(50.0, 5000.0),
+                            ),
+                            uiState.value.stops,
+                        )
+                    }
+                    JourneyTrackingService.refreshIfRunning(appContext)
                     actionStatus.update { it.copy(isSaving = false, statusMessage = "Home location saved.") }
                 },
                 onFailure = { error ->
@@ -132,18 +148,23 @@ class ChildSetupViewModel(
     }
 
     fun saveStop(
+        context: Context,
         existingStopId: String?,
         name: String,
         latitude: Double,
         longitude: Double,
         radiusMeters: Double,
     ) {
+        val appContext = context.applicationContext
         val parentUserId = uiState.value.pair?.parentUserId.orEmpty()
         if (parentUserId.isBlank()) {
             actionStatus.update { it.copy(errorMessage = "Pairing info not loaded yet.") }
             return
         }
-        val nextIndex = uiState.value.stops.size
+        val currentStops = uiState.value.stops
+        val targetOrder = existingStopId?.let { id ->
+            currentStops.firstOrNull { it.id == id }?.orderIndex?.toInt()
+        } ?: currentStops.size
         viewModelScope.launch {
             actionStatus.update { it.copy(isSaving = true, errorMessage = null, statusMessage = null) }
             val result = journeyRepository.saveStop(
@@ -154,12 +175,27 @@ class ChildSetupViewModel(
                 latitude = latitude,
                 longitude = longitude,
                 radiusMeters = radiusMeters,
-                orderIndex = existingStopId?.let { id ->
-                    uiState.value.stops.firstOrNull { it.id == id }?.orderIndex?.toInt()
-                } ?: nextIndex,
+                orderIndex = targetOrder,
             )
             result.fold(
-                onSuccess = {
+                onSuccess = { savedId ->
+                    val updatedStop = StopDocument(
+                        id = savedId,
+                        parentUserId = parentUserId,
+                        childUserId = currentUserId,
+                        name = name.trim().take(80),
+                        latitude = latitude,
+                        longitude = longitude,
+                        radiusMeters = radiusMeters.coerceIn(50.0, 5000.0),
+                        orderIndex = targetOrder.toLong(),
+                    )
+                    val mergedStops = if (existingStopId.isNullOrBlank()) {
+                        currentStops.filterNot { it.id == savedId } + updatedStop
+                    } else {
+                        currentStops.map { if (it.id == savedId) updatedStop else it }
+                    }
+                    prefsRepository.setCachedStops(mergedStops)
+                    JourneyTrackingService.refreshIfRunning(appContext)
                     actionStatus.update { it.copy(isSaving = false, statusMessage = "Stop saved.") }
                 },
                 onFailure = { error ->
@@ -171,11 +207,15 @@ class ChildSetupViewModel(
         }
     }
 
-    fun deleteStop(stopId: String) {
+    fun deleteStop(context: Context, stopId: String) {
+        val appContext = context.applicationContext
         viewModelScope.launch {
             actionStatus.update { it.copy(isSaving = true, errorMessage = null, statusMessage = null) }
             journeyRepository.deleteStop(pairCode, stopId).fold(
                 onSuccess = {
+                    val remaining = uiState.value.stops.filterNot { it.id == stopId }
+                    prefsRepository.setCachedStops(remaining)
+                    JourneyTrackingService.refreshIfRunning(appContext)
                     actionStatus.update { it.copy(isSaving = false, statusMessage = "Stop removed.") }
                 },
                 onFailure = { error ->
@@ -188,10 +228,15 @@ class ChildSetupViewModel(
     }
 
     fun saveSchedule(context: Context, schedule: ScheduleConfig) {
+        val appContext = context.applicationContext
         viewModelScope.launch {
             actionStatus.update { it.copy(isSaving = true, errorMessage = null, statusMessage = null) }
             journeyRepository.saveSchedule(pairCode, schedule).fold(
                 onSuccess = {
+                    val prevPrefs = prefsRepository.preferences.first()
+                    if (schedule.enabled) {
+                        prefsRepository.clearCompletedJourneyId()
+                    }
                     val pair = uiState.value.pair
                     if (pair != null) {
                         prefsRepository.syncPairRouteSnapshot(
@@ -204,16 +249,43 @@ class ChildSetupViewModel(
                             uiState.value.stops,
                         )
                     }
-                    JourneyAlarmScheduler.syncAlarmsAndCurrentWindow(
-                        context = context.applicationContext,
-                        schedule = schedule,
-                        hasLocationPermission = LocationHelper.hasForegroundLocationPermission(context),
-                        completedJourneyId = if (schedule.enabled) "" else uiState.value.prefs.completedJourneyId,
-                    )
-                    val msg = if (schedule.enabled) {
-                        "Schedule saved & exact alarms armed."
+                    val hasLoc = LocationHelper.hasForegroundLocationPermission(appContext)
+                    val window = JourneyAlarmScheduler.computeCurrentOrNextWindow(schedule)
+                    val needsFreshSession = schedule.enabled &&
+                        window?.isCurrentlyActive == true &&
+                        (prevPrefs.completedJourneyId.isNotBlank() || prevPrefs.triggeredStopIds.isNotEmpty())
+                    val completedId = if (schedule.enabled) "" else prevPrefs.completedJourneyId
+                    if (needsFreshSession && hasLoc && window != null) {
+                        val freshId = "${window.journeyId}_r${System.currentTimeMillis() / 1000L}"
+                        androidx.core.content.ContextCompat.startForegroundService(
+                            appContext,
+                            JourneyTrackingService.startIntent(appContext, freshId, window.endMillis),
+                        )
+                        JourneyAlarmScheduler.syncAlarmsAndCurrentWindow(
+                            context = appContext,
+                            schedule = schedule,
+                            hasLocationPermission = false, // Service already launched with freshId above
+                            completedJourneyId = completedId,
+                        )
                     } else {
-                        "Schedule disabled & alarms cleared."
+                        JourneyAlarmScheduler.syncAlarmsAndCurrentWindow(
+                            context = appContext,
+                            schedule = schedule,
+                            hasLocationPermission = hasLoc,
+                            completedJourneyId = completedId,
+                        )
+                    }
+                    val msg = when {
+                        !schedule.enabled -> "Schedule disabled & tracking stopped."
+                        window?.isCurrentlyActive == true && !hasLoc ->
+                            "Schedule saved — allow Location permission above to start tracking now."
+                        window?.isCurrentlyActive == true && !LocationHelper.isLocationServicesEnabled(appContext) ->
+                            "Schedule saved & Tracking ON — turn on device Location (GPS) to detect stops."
+                        window?.isCurrentlyActive == true ->
+                            "Schedule saved — Tracking is ON now!"
+                        window != null ->
+                            "Schedule saved — Tracking starts at ${JourneyAlarmScheduler.formatMinutes(schedule.startMinutes)}."
+                        else -> "Schedule saved."
                     }
                     actionStatus.update { it.copy(isSaving = false, statusMessage = msg) }
                 },
@@ -227,6 +299,7 @@ class ChildSetupViewModel(
     }
 
     fun syncAlarmsNow(context: Context) {
+        val appContext = context.applicationContext
         val pair = uiState.value.pair ?: return
         val schedule = ScheduleConfig(
             enabled = pair.scheduleEnabled,
@@ -234,12 +307,15 @@ class ChildSetupViewModel(
             startMinutes = (pair.scheduleStartMinutes ?: (17L * 60L)).toInt(),
             endMinutes = (pair.scheduleEndMinutes ?: (20L * 60L)).toInt(),
         )
-        JourneyAlarmScheduler.syncAlarmsAndCurrentWindow(
-            context = context.applicationContext,
-            schedule = schedule,
-            hasLocationPermission = LocationHelper.hasForegroundLocationPermission(context),
-            completedJourneyId = uiState.value.prefs.completedJourneyId,
-        )
+        viewModelScope.launch {
+            val latestCompleted = prefsRepository.preferences.first().completedJourneyId
+            JourneyAlarmScheduler.syncAlarmsAndCurrentWindow(
+                context = appContext,
+                schedule = schedule,
+                hasLocationPermission = LocationHelper.hasForegroundLocationPermission(appContext),
+                completedJourneyId = latestCompleted,
+            )
+        }
     }
 
     fun clearMessages() {

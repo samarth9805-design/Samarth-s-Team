@@ -8,45 +8,65 @@
     <string name="auth_sign_in_with_google">Sign in with Google</string>
     <string name="auth_signing_in">Signing in…</string>
     <string name="auth_sign_out">Sign out</string>
+    <string name="auth_feature_schedule_title">Schedule-bound privacy</string>
+    <string name="auth_feature_schedule_desc">Tracking only activates during your chosen commute window.</string>
+    <string name="auth_feature_stops_title">Stop-by-stop arrival alerts</string>
+    <string name="auth_feature_stops_desc">Each predefined stop triggers a single alert per journey.</string>
+    <string name="auth_feature_voice_title">Spoken call-style updates</string>
+    <string name="auth_feature_voice_desc">Rings the parent\'s phone and speaks the stop update aloud.</string>
 
     <!-- Role Selection -->
     <string name="role_title">Who is using this phone?</string>
     <string name="role_subtitle">Choose your role on this device. Your choice is saved locally.</string>
     <string name="role_parent_title">I\'m a Parent</string>
     <string name="role_parent_desc">Generate a 6-digit pairing code and receive spoken call updates when your child crosses a stop.</string>
+    <string name="role_parent_badge">Receives voice updates</string>
     <string name="role_child_title">I\'m a Child</string>
     <string name="role_child_desc">Enter the parent\'s code, set stops along your college-to-home route, and stay tracked only during scheduled hours.</string>
+    <string name="role_child_badge">Shares scheduled stops</string>
+    <string name="role_continue">Continue</string>
     <string name="role_switch">Switch role</string>
 
     <!-- Parent Pairing -->
+    <string name="parent_topbar_title">ReachCall • Parent</string>
     <string name="parent_pairing_title">Link your child\'s phone</string>
     <string name="parent_pairing_subtitle">Share this 6-digit code with your child so they can connect their ReachCall app to yours.</string>
+    <string name="parent_code_label">PAIRING CODE</string>
     <string name="parent_waiting_for_child">Waiting for your child to enter this code…</string>
     <string name="parent_copy_code">Copy code</string>
     <string name="parent_code_copied">Pairing code copied</string>
     <string name="parent_new_code">Generate new code</string>
     <string name="parent_paired_prefix">Paired with</string>
-    <string name="parent_paired_subtitle">Keep ReachCall listening to receive spoken call updates whenever your child crosses a stop.</string>
+    <string name="parent_paired_subtitle">Keep ReachCall listening so stop updates ring and pop up even when the app is minimized or closed.</string>
     <string name="parent_unpair">Unpair device</string>
     <string name="parent_generating_code">Creating pairing code…</string>
     <string name="parent_listening_on">Listening for updates</string>
     <string name="parent_listening_off">Listener is paused</string>
     <string name="parent_listening_notification_title">ReachCall</string>
-    <string name="parent_listening_notification_text">ReachCall is listening</string>
+    <string name="parent_listening_notification_text">ReachCall is listening for stop alerts</string>
     <string name="parent_start_listening">Start Listening</string>
     <string name="parent_stop_listening">Pause Listening</string>
+    <string name="parent_alert_setup_title">Required for Pop-Up Call Alerts</string>
+    <string name="parent_allow_notifications">Allow Call Notifications</string>
+    <string name="parent_allow_fullscreen">Allow Lock-Screen Pop-Ups</string>
+    <string name="parent_connection_issue">Connection issue</string>
+    <string name="parent_resume_listening_title">Resume ReachCall alerts</string>
+    <string name="parent_resume_listening_text">Tap to resume listening for your child\'s stop updates after reboot.</string>
 
     <!-- Incoming Call & TTS -->
     <string name="incoming_call_channel_name">Journey Call Alerts</string>
     <string name="incoming_call_title">ReachCall Update</string>
     <string name="incoming_call_ringing">Incoming journey update…</string>
     <string name="incoming_call_speaking">Speaking update…</string>
+    <string name="incoming_call_answer_hint">Tap Answer to hear the spoken stop announcement</string>
+    <string name="incoming_call_volume_muted_hint">Device sound is muted — raise Ring or Media volume to hear the ringtone</string>
     <string name="incoming_call_answer">Answer</string>
     <string name="incoming_call_decline">Decline</string>
     <string name="incoming_call_hang_up">Hang Up</string>
     <string name="tts_arrival_message">Hello! This is an automated journey update, %1$s has crossed %2$s.</string>
 
     <!-- Child Pairing & Home -->
+    <string name="child_topbar_title">ReachCall • Child</string>
     <string name="child_pairing_title">Connect to a parent</string>
     <string name="child_pairing_subtitle">Ask your parent to open ReachCall on their phone and share their 6-digit pairing code.</string>
     <string name="child_code_label">6-digit pairing code</string>
@@ -66,8 +86,6 @@
     <string name="setup_home_section">Home Location</string>
     <string name="setup_stops_section">Commute Stops</string>
     <string name="setup_schedule_section">Weekly Journey Schedule</string>
-    <string name="setup_use_current_location">Use my current location</string>
-    <string name="setup_pick_on_map">Pick on OpenStreetMap</string>
     <string name="setup_add_stop">Add Stop</string>
     <string name="setup_save_schedule">Save Schedule</string>
     <string name="tracking_notification_title">ReachCall</string>
@@ -86,6 +104,7 @@
     <string name="permissions_all_ready">All permissions granted</string>
     <string name="permissions_granted">Granted</string>
     <string name="permissions_action_needed">Setup needed</string>
+    <string name="permissions_open_app_settings">Open Android App Settings</string>
 
     <!-- Common -->
     <string name="retry">Retry</string>

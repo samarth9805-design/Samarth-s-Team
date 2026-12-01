@@ -127,7 +127,7 @@ fun RoleSelectionScreen(
                     description = stringResource(R.string.role_parent_desc),
                     icon = Icons.Filled.PhoneInTalk,
                     iconContentDescription = stringResource(R.string.cd_parent_icon),
-                    badgeText = "Receives voice updates",
+                    badgeText = stringResource(R.string.role_parent_badge),
                     containerColor = MaterialTheme.colorScheme.primaryContainer,
                     onContainerColor = MaterialTheme.colorScheme.onPrimaryContainer,
                     onClick = onSelectParent,
@@ -139,7 +139,7 @@ fun RoleSelectionScreen(
                     description = stringResource(R.string.role_child_desc),
                     icon = Icons.Filled.DirectionsBus,
                     iconContentDescription = stringResource(R.string.cd_child_icon),
-                    badgeText = "Shares scheduled stops",
+                    badgeText = stringResource(R.string.role_child_badge),
                     containerColor = MaterialTheme.colorScheme.tertiaryContainer,
                     onContainerColor = MaterialTheme.colorScheme.onTertiaryContainer,
                     onClick = onSelectChild,
@@ -235,7 +235,7 @@ private fun RoleChoiceCard(
                 modifier = Modifier.fillMaxWidth(),
             ) {
                 Text(
-                    text = "Continue",
+                    text = stringResource(R.string.role_continue),
                     style = MaterialTheme.typography.labelLarge,
                     color = MaterialTheme.colorScheme.primary,
                 )

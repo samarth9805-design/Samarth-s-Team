@@ -43,16 +43,24 @@ class JourneyAlarmReceiver : BroadcastReceiver() {
                 CoroutineScope(SupervisorJob() + Dispatchers.IO).launch {
                     try {
                         val prefsRepo = UserPreferencesRepository(appContext)
-                        prefsRepo.clearTrackingState()
+                        if (journeyId.isNotBlank()) {
+                            prefsRepo.markJourneyCompleted(journeyId)
+                        } else {
+                            prefsRepo.clearTrackingState()
+                        }
                         JourneyTrackingService.stop(appContext)
                         val prefs = prefsRepo.preferences.first()
                         if (prefs.role == UserRole.CHILD && prefs.schedule.enabled) {
+                            val effectiveNow = maxOf(
+                                System.currentTimeMillis() + 1_000L,
+                                if (endMillis > 0L) endMillis + 60_000L else 0L,
+                            )
                             JourneyAlarmScheduler.syncAlarmsAndCurrentWindow(
                                 context = appContext,
                                 schedule = prefs.schedule,
                                 hasLocationPermission = LocationHelper.hasForegroundLocationPermission(appContext),
-                                completedJourneyId = prefs.completedJourneyId,
-                                nowMillis = System.currentTimeMillis() + 1_000L,
+                                completedJourneyId = journeyId.ifBlank { prefs.completedJourneyId },
+                                nowMillis = effectiveNow,
                             )
                         }
                     } finally {
