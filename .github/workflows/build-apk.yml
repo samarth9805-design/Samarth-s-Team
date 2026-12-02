@@ -37,10 +37,53 @@ jobs:
           yes | "$SDKMANAGER" --licenses > /dev/null 2>&1 || true
           "$SDKMANAGER" --install "platform-tools" "platforms;android-36.1" "build-tools;36.0.0"
 
-      - name: Restore debug signing keystore
+      - name: Restore or generate debug signing keystore
+        env:
+          DEBUG_KEYSTORE_BASE64: ${{ secrets.DEBUG_KEYSTORE_BASE64 }}
         run: |
-          if [ -f debug.keystore.base64 ]; then
-            base64 -d debug.keystore.base64 > debug.keystore
+          if [ ! -f debug.keystore ]; then
+            if [ -f debug.keystore.base64 ]; then
+              tr -d '\n\r ' < debug.keystore.base64 | base64 -d > debug.keystore
+            elif [ -n "$DEBUG_KEYSTORE_BASE64" ]; then
+              printf '%s' "$DEBUG_KEYSTORE_BASE64" | tr -d '\n\r ' | base64 -d > debug.keystore
+            else
+              echo "Generating debug.keystore (AI Studio omits keystore files from export/push)..."
+              keytool -genkeypair -v \
+                -keystore debug.keystore \
+                -storepass android \
+                -alias androiddebugkey \
+                -keypass android \
+                -keyalg RSA \
+                -keysize 2048 \
+                -validity 10000 \
+                -dname "CN=Android Debug,O=Android,C=US"
+            fi
+          fi
+          SHA1=$(keytool -list -v -keystore debug.keystore -storepass android -alias androiddebugkey | sed -n 's/^[[:space:]]*SHA1:[[:space:]]*//p' | head -n 1)
+          echo "Signing certificate SHA-1: $SHA1"
+          {
+            echo "### ReachCall APK Signing Fingerprint"
+            echo "If Google Sign-In fails after installing this APK, add this SHA-1 fingerprint to **Firebase Console -> Project Settings -> Android App (`com.aistudio.reachcall.kxmptq`) -> Add fingerprint**:"
+            echo ""
+            echo "\`$SHA1\`"
+          } >> "$GITHUB_STEP_SUMMARY"
+
+      - name: Restore Firebase google-services.json
+        env:
+          GOOGLE_SERVICES_JSON: ${{ secrets.GOOGLE_SERVICES_JSON }}
+        run: |
+          if [ ! -f app/google-services.json ]; then
+            if [ -n "$GOOGLE_SERVICES_JSON" ]; then
+              if printf '%s' "$GOOGLE_SERVICES_JSON" | grep -q '"project_info"'; then
+                printf '%s' "$GOOGLE_SERVICES_JSON" > app/google-services.json
+              else
+                printf '%s' "$GOOGLE_SERVICES_JSON" | tr -d '\n\r ' | base64 -d > app/google-services.json
+              fi
+            else
+              echo "ERROR: app/google-services.json was not pushed to GitHub and GitHub secret GOOGLE_SERVICES_JSON is not set." >&2
+              echo "Copy the contents of app/google-services.json from AI Studio into Repo Settings -> Secrets and variables -> Actions -> GOOGLE_SERVICES_JSON." >&2
+              exit 1
+            fi
           fi
 
       - name: Set up Gradle 9.3.1
