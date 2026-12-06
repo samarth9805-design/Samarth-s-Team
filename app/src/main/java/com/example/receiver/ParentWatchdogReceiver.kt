@@ -19,6 +19,7 @@ import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.SupervisorJob
 import kotlinx.coroutines.flow.first
 import kotlinx.coroutines.launch
+import kotlinx.coroutines.withTimeoutOrNull
 
 class ParentWatchdogReceiver : BroadcastReceiver() {
 
@@ -26,6 +27,7 @@ class ParentWatchdogReceiver : BroadcastReceiver() {
         val appContext = context.applicationContext
         val pendingResult = goAsync()
         CoroutineScope(SupervisorJob() + Dispatchers.IO).launch {
+            var shouldKeepWatching = false
             try {
                 val prefsRepo = UserPreferencesRepository(appContext)
                 val prefs = prefsRepo.preferences.first()
@@ -37,34 +39,56 @@ class ParentWatchdogReceiver : BroadcastReceiver() {
                     cancel(appContext)
                     return@launch
                 }
+                shouldKeepWatching = true
 
-                // 1. Keep ParentListenerService alive if the OS allows FGS start in current state
-                try {
-                    ParentListenerService.start(appContext, pairCode)
-                } catch (e: Exception) {
-                    Log.d(TAG, "Background ParentListenerService restart deferred: ${e.message}")
+                // 1. Restart ParentListenerService only if it is not already running
+                var serviceRestarted = ParentListenerService.isRunning
+                if (!serviceRestarted) {
+                    serviceRestarted = try {
+                        ParentListenerService.start(appContext, pairCode)
+                        true
+                    } catch (e: Exception) {
+                        Log.d(TAG, "Background ParentListenerService restart deferred: ${e.message}")
+                        false
+                    }
                 }
 
-                // 2. Directly check Firestore for any unhandled arrival events so alerts ring even after task removal
-                val journeyRepo = JourneyRepository(appContext)
-                journeyRepo.flushPendingHandledEvents(appContext, prefsRepo)
-                val unhandled = journeyRepo.fetchUnhandledParentEventsOnce(pairCode)
-                val locallyHandled = prefsRepo.preferences.first().locallyHandledEventIds
-                unhandled
-                    .filter { it.id.isNotBlank() && it.id !in locallyHandled }
-                    .forEach { event ->
-                        IncomingCallController.startIncomingCall(
-                            context = appContext,
-                            pairCode = pairCode,
-                            event = event,
-                        )
-                    }
+                // 2. Directly check Firestore for any unhandled arrival events within safe goAsync() timeout
+                val unhandled = withTimeoutOrNull(FIRESTORE_FETCH_TIMEOUT_MILLIS) {
+                    val journeyRepo = JourneyRepository(appContext)
+                    journeyRepo.flushPendingHandledEvents(appContext, prefsRepo)
+                    journeyRepo.fetchUnhandledParentEventsOnce(pairCode)
+                }.orEmpty()
 
-                // 3. Chain the next watchdog check while still paired and listening
-                scheduleNext(appContext, WATCHDOG_INTERVAL_MILLIS)
+                if (unhandled.isNotEmpty()) {
+                    val locallyHandled = prefsRepo.preferences.first().locallyHandledEventIds
+                    val useSystemSound = !serviceRestarted && !ParentListenerService.isRunning
+                    unhandled
+                        .filter {
+                            it.id.isNotBlank() &&
+                                it.id !in locallyHandled &&
+                                !IncomingCallController.isEventSeenInSession(it.id)
+                        }
+                        .forEach { event ->
+                            IncomingCallController.triggerIncomingCallFromBackground(
+                                context = appContext,
+                                pairCode = pairCode,
+                                event = event,
+                                useSystemNotificationSound = useSystemSound,
+                            )
+                        }
+                }
             } catch (e: Exception) {
                 Log.w(TAG, "Error in parent watchdog cycle", e)
             } finally {
+                if (shouldKeepWatching) {
+                    val interval = if (JourneyAlarmScheduler.canScheduleExactAlarms(appContext)) {
+                        EXACT_WATCHDOG_INTERVAL_MILLIS
+                    } else {
+                        INEXACT_WATCHDOG_INTERVAL_MILLIS
+                    }
+                    scheduleNext(appContext, interval)
+                }
                 pendingResult.finish()
             }
         }
@@ -75,13 +99,15 @@ class ParentWatchdogReceiver : BroadcastReceiver() {
         private const val ACTION_WATCHDOG = "com.example.action.PARENT_WATCHDOG"
         private const val REQUEST_CODE = 7209
         private const val RESTART_DELAY_MILLIS = 1_500L
-        private const val WATCHDOG_INTERVAL_MILLIS = 120_000L
+        private const val EXACT_WATCHDOG_INTERVAL_MILLIS = 60_000L
+        private const val INEXACT_WATCHDOG_INTERVAL_MILLIS = 120_000L
+        private const val FIRESTORE_FETCH_TIMEOUT_MILLIS = 7_000L
 
         fun scheduleImmediateRestart(context: Context) {
             scheduleNext(context, RESTART_DELAY_MILLIS)
         }
 
-        fun scheduleNext(context: Context, delayMillis: Long = WATCHDOG_INTERVAL_MILLIS) {
+        fun scheduleNext(context: Context, delayMillis: Long = EXACT_WATCHDOG_INTERVAL_MILLIS) {
             val appContext = context.applicationContext
             val alarmManager = appContext.getSystemService(Context.ALARM_SERVICE) as? AlarmManager ?: return
             val triggerAt = System.currentTimeMillis() + delayMillis

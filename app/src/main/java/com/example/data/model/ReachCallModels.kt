@@ -19,6 +19,26 @@ enum class UserRole {
     }
 }
 
+enum class CallStatus(val label: String) {
+    PENDING("Ringing parent…"),
+    ANSWERED("Parent picked up"),
+    DECLINED("Declined"),
+    MISSED("Missed"),
+    HANDLED("Acknowledged");
+
+    companion object {
+        fun fromStored(raw: String?, handled: Boolean = false): CallStatus {
+            return when (raw?.uppercase()) {
+                "ANSWERED" -> ANSWERED
+                "DECLINED" -> DECLINED
+                "MISSED" -> MISSED
+                "HANDLED" -> HANDLED
+                else -> if (handled) HANDLED else PENDING
+            }
+        }
+    }
+}
+
 @Keep
 @IgnoreExtraProperties
 data class PairDocument(
@@ -34,6 +54,10 @@ data class PairDocument(
     val scheduleStartMinutes: Long? = null,
     val scheduleEndMinutes: Long? = null,
     val scheduleEnabled: Boolean = false,
+    val lastLatitude: Double? = null,
+    val lastLongitude: Double? = null,
+    val lastLocationAccuracy: Double? = null,
+    val lastLocationAt: Timestamp? = null,
     @ServerTimestamp val createdAt: Timestamp? = null,
     @ServerTimestamp val updatedAt: Timestamp? = null,
 ) {
@@ -76,8 +100,18 @@ data class JourneyEventDocument(
     val stopName: String = "",
     val childName: String = "",
     val handled: Boolean = false,
+    val callStatus: String = "",
     @ServerTimestamp val createdAt: Timestamp? = null,
     @ServerTimestamp val updatedAt: Timestamp? = null,
+)
+
+data class ChildCallHistoryEntry(
+    val eventId: String,
+    val stopName: String,
+    val journeyId: String,
+    val status: CallStatus,
+    val eventTimestampMillis: Long,
+    val updatedTimestampMillis: Long,
 )
 
 data class CachedStop(

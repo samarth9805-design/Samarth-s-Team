@@ -26,14 +26,24 @@ class JourneyAlarmReceiver : BroadcastReceiver() {
 
         when (action) {
             ACTION_START_JOURNEY -> {
+                if (endMillis in 1L..System.currentTimeMillis()) {
+                    Log.i(TAG, "Skipping expired journey start alarm for $journeyId")
+                    return
+                }
                 if (LocationHelper.hasForegroundLocationPermission(appContext)) {
-                    Log.i(TAG, "Exact alarm starting journey $journeyId")
-                    ContextCompat.startForegroundService(
-                        appContext,
-                        JourneyTrackingService.startIntent(appContext, journeyId, endMillis),
-                    )
+                    Log.i(TAG, "Alarm starting journey $journeyId")
+                    try {
+                        ContextCompat.startForegroundService(
+                            appContext,
+                            JourneyTrackingService.startIntent(appContext, journeyId, endMillis),
+                        )
+                    } catch (e: Exception) {
+                        Log.w(TAG, "OS blocked background JourneyTrackingService start; posting reminder notification.", e)
+                        com.example.service.NotificationHelper.postStartJourneyNotification(appContext)
+                    }
                 } else {
                     Log.w(TAG, "Location permission missing at scheduled start.")
+                    com.example.service.NotificationHelper.postStartJourneyNotification(appContext)
                 }
             }
 

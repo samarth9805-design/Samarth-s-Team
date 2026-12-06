@@ -82,6 +82,7 @@ import androidx.lifecycle.compose.LocalLifecycleOwner
 import androidx.lifecycle.compose.collectAsStateWithLifecycle
 import androidx.lifecycle.repeatOnLifecycle
 import com.example.R
+import com.example.data.model.ChildCallHistoryEntry
 import com.example.data.model.PairDocument
 import com.example.data.model.StopDocument
 import com.example.location.LocationHelper
@@ -186,6 +187,8 @@ fun ChildPairingScreen(
                         val lifecycleOwner = LocalLifecycleOwner.current
                         LaunchedEffect(state.pair.id, state.pair.parentUserId) {
                             viewModel.ensureSinglePhoneParentAlerts(context, state.pair)
+                            viewModel.startSyncingCallHistory(context, state.pair.id)
+                            viewModel.syncScheduleAlarmsIfReady(context)
                         }
                         LaunchedEffect(lifecycleOwner, state.pair.id) {
                             lifecycleOwner.lifecycle.repeatOnLifecycle(Lifecycle.State.RESUMED) {
@@ -207,6 +210,9 @@ fun ChildPairingScreen(
                             triggeredStopIds = state.triggeredStopIds,
                             telemetry = state.telemetry,
                             isCheckingGps = state.isCheckingGps,
+                            callHistory = state.callHistory,
+                            onDeleteCallHistory = viewModel::deleteCallHistoryEntry,
+                            onClearCallHistory = viewModel::clearCallHistory,
                             onCheckCurrentLocation = { viewModel.checkCurrentLocation(context) },
                             onOpenSetup = { onOpenSetup(state.pair.id) },
                             onOpenPermissions = onOpenPermissions,
@@ -367,6 +373,9 @@ private fun ChildPairedHomeContent(
     triggeredStopIds: Set<String>,
     telemetry: TrackingTelemetry,
     isCheckingGps: Boolean,
+    callHistory: List<ChildCallHistoryEntry>,
+    onDeleteCallHistory: (String) -> Unit,
+    onClearCallHistory: () -> Unit,
     onCheckCurrentLocation: () -> Unit,
     onOpenSetup: () -> Unit,
     onOpenPermissions: () -> Unit,
@@ -586,6 +595,13 @@ private fun ChildPairedHomeContent(
             telemetry = telemetry,
             isCheckingGps = isCheckingGps,
             onRecenterGps = onCheckCurrentLocation,
+        )
+
+        // Persistent, Deletable Parent Call Status History Card
+        ChildCallHistoryCard(
+            entries = callHistory,
+            onDeleteEntry = onDeleteCallHistory,
+            onClearAll = onClearCallHistory,
         )
 
         Button(

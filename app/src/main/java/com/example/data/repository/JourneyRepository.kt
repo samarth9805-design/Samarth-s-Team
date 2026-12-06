@@ -359,15 +359,94 @@ class JourneyRepository(
     }.getOrElse { emptyList() }
     }
 
+    fun observeChildEvents(pairCode: String): Flow<List<JourneyEventDocument>> {
+        val uid = auth.currentUser?.uid
+        if (uid.isNullOrBlank() || !PairingRepository.PAIR_CODE_REGEX.matches(pairCode)) {
+            return kotlinx.coroutines.flow.flowOf(emptyList())
+        }
+        return db.collection("pairs")
+            .document(pairCode)
+            .collection("events")
+            .whereEqualTo("childUserId", uid)
+            .snapshots()
+            .map { snapshot ->
+                snapshot.toObjects(
+                    JourneyEventDocument::class.java,
+                    DocumentSnapshot.ServerTimestampBehavior.ESTIMATE,
+                ).sortedByDescending {
+                    maxOf(
+                        it.updatedAt?.toDate()?.time ?: 0L,
+                        it.createdAt?.toDate()?.time ?: 0L,
+                    )
+                }
+            }
+    }
+
+    fun observeParentEventsForMap(pairCode: String): Flow<List<JourneyEventDocument>> {
+        val uid = auth.currentUser?.uid
+        if (uid.isNullOrBlank() || !PairingRepository.PAIR_CODE_REGEX.matches(pairCode)) {
+            return kotlinx.coroutines.flow.flowOf(emptyList())
+        }
+        return db.collection("pairs")
+            .document(pairCode)
+            .collection("events")
+            .whereEqualTo("parentUserId", uid)
+            .snapshots()
+            .map { snapshot ->
+                snapshot.toObjects(
+                    JourneyEventDocument::class.java,
+                    DocumentSnapshot.ServerTimestampBehavior.ESTIMATE,
+                ).sortedByDescending { it.createdAt?.toDate()?.time ?: 0L }
+            }
+    }
+
+    suspend fun publishChildLiveLocation(
+        context: Context,
+        pairCode: String,
+        latitude: Double,
+        longitude: Double,
+        accuracyMeters: Float?,
+    ) {
+        if (!isNetworkConnected(context)) return
+        if (auth.currentUser?.uid.isNullOrBlank()) return
+        if (!PairingRepository.PAIR_CODE_REGEX.matches(pairCode)) return
+        if (latitude !in -90.0..90.0 || longitude !in -180.0..180.0) return
+
+        val now = System.currentTimeMillis()
+        if (now - lastPublishedLocationAtMillis < LIVE_LOCATION_PUBLISH_INTERVAL_MILLIS) return
+        lastPublishedLocationAtMillis = now
+
+        val payload = mutableMapOf<String, Any>(
+            "lastLatitude" to latitude,
+            "lastLongitude" to longitude,
+            "lastLocationAt" to FieldValue.serverTimestamp(),
+            "updatedAt" to FieldValue.serverTimestamp(),
+        )
+        if (accuracyMeters != null && accuracyMeters >= 0f && accuracyMeters <= 10_000f) {
+            payload["lastLocationAccuracy"] = accuracyMeters.toDouble()
+        }
+        runCatching {
+            db.collection("pairs")
+                .document(pairCode)
+                .update(payload)
+                .await()
+        }
+    }
+
     /**
-     * Marks an event as handled = true once, treating already-handled documents as success.
+     * Marks an event as handled = true once with its call outcome, treating already-handled documents as success.
      */
     suspend fun markEventHandledOnce(
         context: Context,
         pairCode: String,
         eventId: String,
+        callStatus: String = "HANDLED",
     ): Result<Unit> {
         val docPath = "pairs/$pairCode/events/$eventId"
+        val normalizedStatus = when (callStatus.uppercase()) {
+            "ANSWERED", "DECLINED", "MISSED", "HANDLED" -> callStatus.uppercase()
+            else -> "HANDLED"
+        }
         return try {
             if (!isNetworkConnected(context)) {
                 return Result.failure(IllegalStateException("Device is offline; handled update queued."))
@@ -383,6 +462,7 @@ class JourneyRepository(
                 docRef.update(
                     mapOf(
                         "handled" to true,
+                        "callStatus" to normalizedStatus,
                         "updatedAt" to FieldValue.serverTimestamp(),
                     )
                 ).await()
@@ -393,6 +473,18 @@ class JourneyRepository(
                         docRef.get().await().getBoolean("handled") == true
                     }.getOrDefault(false)
                     if (alreadyHandled) {
+                        return Result.success(Unit)
+                    }
+                    // Backward-compatible fallback if remote rules haven't been updated yet
+                    val fallbackSuccess = runCatching {
+                        docRef.update(
+                            mapOf(
+                                "handled" to true,
+                                "updatedAt" to FieldValue.serverTimestamp(),
+                            )
+                        ).await()
+                    }.isSuccess
+                    if (fallbackSuccess) {
                         return Result.success(Unit)
                     }
                 }
@@ -416,7 +508,7 @@ class JourneyRepository(
         if (prefs.pendingHandledEvents.isEmpty()) return
 
         for (pending in prefs.pendingHandledEvents) {
-            val result = markEventHandledOnce(context, pending.pairCode, pending.eventId)
+            val result = markEventHandledOnce(context, pending.pairCode, pending.eventId, pending.callStatus)
             if (result.isSuccess) {
                 prefsRepository.removePendingHandledEvent(pending.pairCode, pending.eventId)
             }
@@ -433,5 +525,9 @@ class JourneyRepository(
 
     private companion object {
         const val STALE_EVENT_GRACE_MILLIS = 10 * 60_000L
+        const val LIVE_LOCATION_PUBLISH_INTERVAL_MILLIS = 20_000L
+
+        @Volatile
+        var lastPublishedLocationAtMillis: Long = 0L
     }
 }

@@ -51,7 +51,8 @@
         <service
             android:name=".service.JourneyTrackingService"
             android:exported="false"
-            android:foregroundServiceType="location" />
+            android:foregroundServiceType="location"
+            android:stopWithTask="false" />
 
         <service
             android:name=".service.ParentListenerService"

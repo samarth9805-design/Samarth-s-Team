@@ -5,6 +5,7 @@ import android.util.Log
 import androidx.lifecycle.ViewModel
 import androidx.lifecycle.viewModelScope
 import com.example.data.model.PairDocument
+import com.example.data.model.StopDocument
 import com.example.data.model.UserRole
 import com.example.data.repository.JourneyRepository
 import com.example.data.repository.PairingRepository
@@ -27,6 +28,8 @@ sealed interface ParentPairingUiState {
     data class WaitingForChild(val pairCode: String) : ParentPairingUiState
     data class Paired(
         val pair: PairDocument,
+        val stops: List<StopDocument> = emptyList(),
+        val crossedStopIds: Set<String> = emptySet(),
         val isListeningActive: Boolean,
         val isListeningEnabled: Boolean,
     ) : ParentPairingUiState
@@ -139,11 +142,24 @@ class ParentPairingViewModel(
         activeCode = pairCode
         observeJob?.cancel()
         observeJob = viewModelScope.launch {
+            val stopsFlow = journeyRepository.observeStops(pairCode, isChild = false)
+                .catch { emit(emptyList()) }
+            val eventsFlow = journeyRepository.observeParentEventsForMap(pairCode)
+                .catch { emit(emptyList()) }
+
             combine(
                 pairingRepository.observePair(pairCode),
+                stopsFlow,
+                eventsFlow,
                 prefsRepository.preferences,
-            ) { pair, prefs ->
-                pair to prefs
+            ) { pair, stops, events, prefs ->
+                val latestJourneyId = events.firstOrNull()?.journeyId.orEmpty()
+                val crossedIds = if (latestJourneyId.isNotBlank()) {
+                    events.filter { it.journeyId == latestJourneyId }.map { it.stopId }.toSet()
+                } else {
+                    emptySet()
+                }
+                ParentPairTuple(pair, stops, crossedIds, prefs)
             }
                 .catch { error ->
                     val firestoreError = generateSequence(error) { it.cause }
@@ -156,7 +172,7 @@ class ParentPairingViewModel(
                         rootError.message ?: "Failed to sync pairing status."
                     )
                 }
-                .collect { (pair, prefs) ->
+                .collect { (pair, stops, crossedIds, prefs) ->
                     if (pair == null) {
                         if (fallbackCreateIfMissing) {
                             prefsRepository.setActivePairCode(null, "")
@@ -170,6 +186,8 @@ class ParentPairingViewModel(
                     } else if (pair.hasChildPaired) {
                         _uiState.value = ParentPairingUiState.Paired(
                             pair = pair,
+                            stops = stops,
+                            crossedStopIds = crossedIds,
                             isListeningActive = prefs.parentListeningActive,
                             isListeningEnabled = prefs.parentListeningEnabled,
                         )
@@ -179,6 +197,13 @@ class ParentPairingViewModel(
                 }
         }
     }
+
+    private data class ParentPairTuple(
+        val pair: PairDocument?,
+        val stops: List<StopDocument>,
+        val crossedStopIds: Set<String>,
+        val prefs: com.example.data.repository.UserPreferences,
+    )
 
     override fun onCleared() {
         observeJob?.cancel()

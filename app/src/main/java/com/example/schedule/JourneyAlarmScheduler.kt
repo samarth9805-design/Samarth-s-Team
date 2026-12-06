@@ -9,6 +9,7 @@ import android.provider.Settings
 import android.util.Log
 import androidx.core.content.ContextCompat
 import androidx.core.net.toUri
+import com.example.MainActivity
 import com.example.data.model.ScheduleConfig
 import com.example.receiver.JourneyAlarmReceiver
 import com.example.service.JourneyTrackingService
@@ -29,6 +30,8 @@ object JourneyAlarmScheduler {
     private const val TAG = "JourneyAlarmScheduler"
     private const val REQ_START_ALARM = 4101
     private const val REQ_END_ALARM = 4102
+    private const val REQ_RESTART_ALARM = 4103
+    private const val REQ_SHOW_ALARM = 4104
 
     fun canScheduleExactAlarms(context: Context): Boolean {
         if (Build.VERSION.SDK_INT < Build.VERSION_CODES.S) return true
@@ -231,8 +234,24 @@ object JourneyAlarmScheduler {
         )
         try {
             if (canScheduleExactAlarms(context)) {
-                alarmManager.setExactAndAllowWhileIdle(AlarmManager.RTC_WAKEUP, triggerAtMillis, pendingIntent)
-                Log.i(TAG, "Scheduled exact alarm $action for $journeyId at ${Date(triggerAtMillis)}")
+                if (action == JourneyAlarmReceiver.ACTION_START_JOURNEY) {
+                    val showIntent = PendingIntent.getActivity(
+                        context,
+                        REQ_SHOW_ALARM,
+                        Intent(context, MainActivity::class.java).apply {
+                            flags = Intent.FLAG_ACTIVITY_NEW_TASK or Intent.FLAG_ACTIVITY_SINGLE_TOP
+                        },
+                        PendingIntent.FLAG_UPDATE_CURRENT or PendingIntent.FLAG_IMMUTABLE,
+                    )
+                    alarmManager.setAlarmClock(
+                        AlarmManager.AlarmClockInfo(triggerAtMillis, showIntent),
+                        pendingIntent,
+                    )
+                    Log.i(TAG, "Scheduled AlarmClock start $action for $journeyId at ${Date(triggerAtMillis)}")
+                } else {
+                    alarmManager.setExactAndAllowWhileIdle(AlarmManager.RTC_WAKEUP, triggerAtMillis, pendingIntent)
+                    Log.i(TAG, "Scheduled exact alarm $action for $journeyId at ${Date(triggerAtMillis)}")
+                }
             } else {
                 alarmManager.setAndAllowWhileIdle(AlarmManager.RTC_WAKEUP, triggerAtMillis, pendingIntent)
                 Log.w(TAG, "Exact alarm denied; scheduled inexact allowWhileIdle $action for $journeyId at ${Date(triggerAtMillis)}")
@@ -245,11 +264,30 @@ object JourneyAlarmScheduler {
         }
     }
 
+    fun scheduleImmediateRestart(
+        context: Context,
+        journeyId: String,
+        endMillis: Long,
+        delayMillis: Long = 2_000L,
+    ) {
+        val appContext = context.applicationContext
+        if (endMillis in 1L..System.currentTimeMillis()) return
+        scheduleExactAlarm(
+            context = appContext,
+            action = JourneyAlarmReceiver.ACTION_START_JOURNEY,
+            requestCode = REQ_RESTART_ALARM,
+            triggerAtMillis = System.currentTimeMillis() + delayMillis,
+            journeyId = journeyId,
+            endMillis = endMillis,
+        )
+    }
+
     fun cancelAlarms(context: Context) {
         val alarmManager = context.getSystemService(Context.ALARM_SERVICE) as? AlarmManager ?: return
         listOf(
             REQ_START_ALARM to JourneyAlarmReceiver.ACTION_START_JOURNEY,
             REQ_END_ALARM to JourneyAlarmReceiver.ACTION_END_JOURNEY,
+            REQ_RESTART_ALARM to JourneyAlarmReceiver.ACTION_START_JOURNEY,
         ).forEach { (reqCode, action) ->
             val intent = Intent(context, JourneyAlarmReceiver::class.java).apply { this.action = action }
             val pendingIntent = PendingIntent.getBroadcast(

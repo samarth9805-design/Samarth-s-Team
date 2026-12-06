@@ -51,7 +51,11 @@ service cloud.firestore {
                    data.scheduleStartMinutes != data.scheduleEndMinutes
                  )
                )
-             ));
+             )) &&
+             (!('lastLatitude' in data) || (data.lastLatitude is number && data.lastLatitude >= -90 && data.lastLatitude <= 90)) &&
+             (!('lastLongitude' in data) || (data.lastLongitude is number && data.lastLongitude >= -180 && data.lastLongitude <= 180)) &&
+             (!('lastLocationAccuracy' in data) || (data.lastLocationAccuracy is number && data.lastLocationAccuracy >= 0 && data.lastLocationAccuracy <= 10000)) &&
+             (!('lastLocationAt' in data) || isValidTimestamp(data.lastLocationAt));
     }
 
     function isValidStop(data) {
@@ -74,6 +78,7 @@ service cloud.firestore {
              data.stopName is string && data.stopName.size() >= 1 && data.stopName.size() <= 80 &&
              data.childName is string && data.childName.size() >= 1 && data.childName.size() <= 40 &&
              data.handled is bool &&
+             (!('callStatus' in data) || (data.callStatus is string && data.callStatus in ['ANSWERED', 'DECLINED', 'MISSED', 'HANDLED'])) &&
              isValidTimestamp(data.createdAt) &&
              isValidTimestamp(data.updatedAt);
     }
@@ -124,6 +129,7 @@ service cloud.firestore {
             incoming().diff(existing()).affectedKeys().hasOnly([
               'homeName', 'homeLatitude', 'homeLongitude', 'homeRadiusMeters',
               'scheduleDays', 'scheduleStartMinutes', 'scheduleEndMinutes', 'scheduleEnabled',
+              'lastLatitude', 'lastLongitude', 'lastLocationAccuracy', 'lastLocationAt',
               'childName', 'updatedAt'
             ])
           )
@@ -205,7 +211,7 @@ service cloud.firestore {
           incoming().stopName == existing().stopName &&
           incoming().childName == existing().childName &&
           incoming().createdAt == existing().createdAt &&
-          incoming().diff(existing()).affectedKeys().hasOnly(['handled', 'updatedAt']);
+          incoming().diff(existing()).affectedKeys().hasOnly(['handled', 'callStatus', 'updatedAt']);
 
         allow delete: if false;
       }

@@ -13,6 +13,8 @@ import androidx.datastore.preferences.core.stringPreferencesKey
 import androidx.datastore.preferences.core.stringSetPreferencesKey
 import androidx.datastore.preferences.preferencesDataStore
 import com.example.data.model.CachedStop
+import com.example.data.model.CallStatus
+import com.example.data.model.ChildCallHistoryEntry
 import com.example.data.model.PairDocument
 import com.example.data.model.ScheduleConfig
 import com.example.data.model.StopDocument
@@ -43,6 +45,7 @@ data class PendingArrivalEvent(
 data class PendingHandledEvent(
     val pairCode: String,
     val eventId: String,
+    val callStatus: String = "HANDLED",
 )
 
 data class UserPreferences(
@@ -69,6 +72,9 @@ data class UserPreferences(
     val parentListeningActive: Boolean = false,
     val locallyHandledEventIds: Set<String> = emptySet(),
     val pendingHandledEvents: List<PendingHandledEvent> = emptyList(),
+    val childCallHistory: List<ChildCallHistoryEntry> = emptyList(),
+    val deletedCallHistoryIds: Set<String> = emptySet(),
+    val notifiedCallOutcomeIds: Set<String> = emptySet(),
 )
 
 class UserPreferencesRepository(private val context: Context) {
@@ -100,6 +106,9 @@ class UserPreferencesRepository(private val context: Context) {
         val PARENT_LISTENING_ACTIVE = booleanPreferencesKey("parent_listening_active")
         val LOCALLY_HANDLED_EVENT_IDS = stringSetPreferencesKey("locally_handled_event_ids")
         val PENDING_HANDLED_EVENTS_JSON = stringPreferencesKey("pending_handled_events_json")
+        val CHILD_CALL_HISTORY_JSON = stringPreferencesKey("child_call_history_json")
+        val DELETED_CALL_HISTORY_IDS = stringSetPreferencesKey("deleted_call_history_ids")
+        val NOTIFIED_CALL_OUTCOME_IDS = stringSetPreferencesKey("notified_call_outcome_ids")
     }
 
     val preferences: Flow<UserPreferences> = context.applicationContext.reachCallDataStore.data
@@ -146,6 +155,9 @@ class UserPreferencesRepository(private val context: Context) {
                 parentListeningActive = prefs[Keys.PARENT_LISTENING_ACTIVE] ?: false,
                 locallyHandledEventIds = prefs[Keys.LOCALLY_HANDLED_EVENT_IDS] ?: emptySet(),
                 pendingHandledEvents = parsePendingHandledEventsJson(prefs[Keys.PENDING_HANDLED_EVENTS_JSON]),
+                childCallHistory = parseChildCallHistoryJson(prefs[Keys.CHILD_CALL_HISTORY_JSON]),
+                deletedCallHistoryIds = prefs[Keys.DELETED_CALL_HISTORY_IDS] ?: emptySet(),
+                notifiedCallOutcomeIds = prefs[Keys.NOTIFIED_CALL_OUTCOME_IDS] ?: emptySet(),
             )
         }
 
@@ -324,12 +336,16 @@ class UserPreferencesRepository(private val context: Context) {
         }
     }
 
-    suspend fun enqueuePendingHandledEvent(pairCode: String, eventId: String) {
+    suspend fun enqueuePendingHandledEvent(
+        pairCode: String,
+        eventId: String,
+        callStatus: String = "HANDLED",
+    ) {
         if (pairCode.isBlank() || eventId.isBlank()) return
         context.applicationContext.reachCallDataStore.edit { prefs ->
             val existing = parsePendingHandledEventsJson(prefs[Keys.PENDING_HANDLED_EVENTS_JSON])
                 .filterNot { it.pairCode == pairCode && it.eventId == eventId }
-            val updated = (existing + PendingHandledEvent(pairCode, eventId)).takeLast(40)
+            val updated = (existing + PendingHandledEvent(pairCode, eventId, callStatus)).takeLast(40)
             prefs[Keys.PENDING_HANDLED_EVENTS_JSON] = encodePendingHandledEventsJson(updated)
         }
     }
@@ -343,6 +359,91 @@ class UserPreferencesRepository(private val context: Context) {
             } else {
                 prefs[Keys.PENDING_HANDLED_EVENTS_JSON] = encodePendingHandledEventsJson(filtered)
             }
+        }
+    }
+
+    /**
+     * Merges incoming remote call events into the child's persistent history, skipping any entries
+     * the child explicitly deleted. Entries stay saved indefinitely until deleted by the child.
+     */
+    suspend fun upsertChildCallHistory(entries: List<ChildCallHistoryEntry>) {
+        if (entries.isEmpty()) return
+        context.applicationContext.reachCallDataStore.edit { prefs ->
+            val deleted = prefs[Keys.DELETED_CALL_HISTORY_IDS] ?: emptySet()
+            val currentMap = parseChildCallHistoryJson(prefs[Keys.CHILD_CALL_HISTORY_JSON])
+                .associateBy { it.eventId }
+                .toMutableMap()
+            var changed = false
+            for (incoming in entries) {
+                if (incoming.eventId.isBlank() || incoming.eventId in deleted) continue
+                val existing = currentMap[incoming.eventId]
+                val merged = if (existing == null) {
+                    changed = true
+                    incoming
+                } else {
+                    val bestStatus = when {
+                        existing.status == CallStatus.ANSWERED -> CallStatus.ANSWERED
+                        incoming.status == CallStatus.ANSWERED -> CallStatus.ANSWERED
+                        incoming.status != CallStatus.PENDING -> incoming.status
+                        else -> existing.status
+                    }
+                    val bestUpdated = maxOf(existing.updatedTimestampMillis, incoming.updatedTimestampMillis)
+                    val bestCreated = if (existing.eventTimestampMillis > 0L) {
+                        minOf(existing.eventTimestampMillis, incoming.eventTimestampMillis.takeIf { it > 0L } ?: existing.eventTimestampMillis)
+                    } else {
+                        incoming.eventTimestampMillis
+                    }
+                    val candidate = existing.copy(
+                        stopName = incoming.stopName.ifBlank { existing.stopName },
+                        status = bestStatus,
+                        eventTimestampMillis = bestCreated,
+                        updatedTimestampMillis = bestUpdated,
+                    )
+                    if (candidate != existing) changed = true
+                    candidate
+                }
+                currentMap[incoming.eventId] = merged
+            }
+            if (changed) {
+                val sorted = currentMap.values
+                    .sortedByDescending { maxOf(it.eventTimestampMillis, it.updatedTimestampMillis) }
+                prefs[Keys.CHILD_CALL_HISTORY_JSON] = encodeChildCallHistoryJson(sorted)
+            }
+        }
+    }
+
+    suspend fun markCallOutcomeNotified(outcomeKey: String) {
+        if (outcomeKey.isBlank()) return
+        context.applicationContext.reachCallDataStore.edit { prefs ->
+            val existing = prefs[Keys.NOTIFIED_CALL_OUTCOME_IDS] ?: emptySet()
+            if (outcomeKey !in existing) {
+                prefs[Keys.NOTIFIED_CALL_OUTCOME_IDS] = (existing.toList() + outcomeKey).takeLast(200).toSet()
+            }
+        }
+    }
+
+    suspend fun deleteChildCallHistoryEntry(eventId: String) {
+        if (eventId.isBlank()) return
+        context.applicationContext.reachCallDataStore.edit { prefs ->
+            val current = parseChildCallHistoryJson(prefs[Keys.CHILD_CALL_HISTORY_JSON])
+                .filterNot { it.eventId == eventId }
+            if (current.isEmpty()) {
+                prefs.remove(Keys.CHILD_CALL_HISTORY_JSON)
+            } else {
+                prefs[Keys.CHILD_CALL_HISTORY_JSON] = encodeChildCallHistoryJson(current)
+            }
+            val deleted = prefs[Keys.DELETED_CALL_HISTORY_IDS] ?: emptySet()
+            prefs[Keys.DELETED_CALL_HISTORY_IDS] = deleted + eventId
+        }
+    }
+
+    suspend fun clearChildCallHistory() {
+        context.applicationContext.reachCallDataStore.edit { prefs ->
+            val currentIds = parseChildCallHistoryJson(prefs[Keys.CHILD_CALL_HISTORY_JSON])
+                .map { it.eventId }
+            val deleted = prefs[Keys.DELETED_CALL_HISTORY_IDS] ?: emptySet()
+            prefs[Keys.DELETED_CALL_HISTORY_IDS] = deleted + currentIds
+            prefs.remove(Keys.CHILD_CALL_HISTORY_JSON)
         }
     }
 
@@ -477,6 +578,7 @@ class UserPreferencesRepository(private val context: Context) {
                 JSONObject().apply {
                     put("pairCode", item.pairCode)
                     put("eventId", item.eventId)
+                    put("callStatus", item.callStatus)
                 }
             )
         }
@@ -492,8 +594,53 @@ class UserPreferencesRepository(private val context: Context) {
                     val obj = array.optJSONObject(i) ?: continue
                     val pairCode = obj.optString("pairCode")
                     val eventId = obj.optString("eventId")
+                    val callStatus = obj.optString("callStatus", "HANDLED").ifBlank { "HANDLED" }
                     if (pairCode.isNotBlank() && eventId.isNotBlank()) {
-                        add(PendingHandledEvent(pairCode = pairCode, eventId = eventId))
+                        add(PendingHandledEvent(pairCode = pairCode, eventId = eventId, callStatus = callStatus))
+                    }
+                }
+            }
+        } catch (_: Exception) {
+            emptyList()
+        }
+    }
+
+    private fun encodeChildCallHistoryJson(entries: List<ChildCallHistoryEntry>): String {
+        val array = JSONArray()
+        entries.forEach { item ->
+            array.put(
+                JSONObject().apply {
+                    put("eventId", item.eventId)
+                    put("stopName", item.stopName)
+                    put("journeyId", item.journeyId)
+                    put("status", item.status.name)
+                    put("eventTs", item.eventTimestampMillis)
+                    put("updatedTs", item.updatedTimestampMillis)
+                }
+            )
+        }
+        return array.toString()
+    }
+
+    private fun parseChildCallHistoryJson(raw: String?): List<ChildCallHistoryEntry> {
+        if (raw.isNullOrBlank()) return emptyList()
+        return try {
+            val array = JSONArray(raw)
+            buildList {
+                for (i in 0 until array.length()) {
+                    val obj = array.optJSONObject(i) ?: continue
+                    val eventId = obj.optString("eventId")
+                    if (eventId.isNotBlank()) {
+                        add(
+                            ChildCallHistoryEntry(
+                                eventId = eventId,
+                                stopName = obj.optString("stopName", "Stop").ifBlank { "Stop" },
+                                journeyId = obj.optString("journeyId", ""),
+                                status = CallStatus.fromStored(obj.optString("status")),
+                                eventTimestampMillis = obj.optLong("eventTs", 0L),
+                                updatedTimestampMillis = obj.optLong("updatedTs", 0L),
+                            )
+                        )
                     }
                 }
             }

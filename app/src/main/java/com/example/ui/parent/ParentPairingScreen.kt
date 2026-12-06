@@ -90,9 +90,12 @@ import androidx.lifecycle.compose.LocalLifecycleOwner
 import androidx.lifecycle.compose.collectAsStateWithLifecycle
 import com.example.R
 import com.example.data.model.PairDocument
+import com.example.data.model.StopDocument
 import com.example.location.LocationHelper
 import com.example.schedule.JourneyAlarmScheduler
 import com.example.service.NotificationHelper
+import com.example.service.TrackingTelemetry
+import com.example.ui.child.LiveRouteMiniMapCard
 import com.example.ui.components.CopyrightFooter
 import kotlinx.coroutines.launch
 
@@ -234,6 +237,8 @@ fun ParentPairingScreen(
                     is ParentPairingUiState.Paired -> {
                         PairedParentContent(
                             pair = state.pair,
+                            stops = state.stops,
+                            crossedStopIds = state.crossedStopIds,
                             isListeningActive = state.isListeningActive,
                             isListeningEnabled = state.isListeningEnabled,
                             hasNotifications = hasNotifications,
@@ -434,6 +439,8 @@ private fun WaitingForChildContent(
 @Composable
 private fun PairedParentContent(
     pair: PairDocument,
+    stops: List<StopDocument>,
+    crossedStopIds: Set<String>,
     isListeningActive: Boolean,
     isListeningEnabled: Boolean,
     hasNotifications: Boolean,
@@ -446,6 +453,20 @@ private fun PairedParentContent(
     onUnpair: () -> Unit,
 ) {
     val active = isListeningActive || isListeningEnabled
+    val childTelemetry = remember(
+        pair.lastLatitude,
+        pair.lastLongitude,
+        pair.lastLocationAccuracy,
+        pair.lastLocationAt,
+    ) {
+        TrackingTelemetry(
+            lastLatitude = pair.lastLatitude,
+            lastLongitude = pair.lastLongitude,
+            accuracyMeters = pair.lastLocationAccuracy?.toFloat(),
+            lastFixTimestampMillis = pair.lastLocationAt?.toDate()?.time ?: 0L,
+            locationServicesEnabled = true,
+        )
+    }
 
     Column(
         modifier = Modifier
@@ -679,6 +700,17 @@ private fun PairedParentContent(
                 }
             }
         }
+
+        // Child's Live Route Mini-Map Card
+        LiveRouteMiniMapCard(
+            pair = pair,
+            stops = stops,
+            triggeredStopIds = crossedStopIds,
+            telemetry = childTelemetry,
+            isCheckingGps = false,
+            onRecenterGps = {},
+            isParentView = true,
+        )
 
         FilledTonalButton(
             onClick = onOpenPermissions,

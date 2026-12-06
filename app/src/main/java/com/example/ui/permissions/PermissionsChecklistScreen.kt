@@ -66,11 +66,14 @@ import androidx.lifecycle.LifecycleEventObserver
 import androidx.lifecycle.compose.LocalLifecycleOwner
 import com.example.R
 import com.example.data.model.UserRole
+import com.example.data.repository.UserPreferencesRepository
 import com.example.location.LocationHelper
 import com.example.schedule.JourneyAlarmScheduler
 import com.example.service.NotificationHelper
 import com.example.ui.child.BackgroundLocationDisclosureDialog
 import com.example.ui.components.CopyrightFooter
+import kotlinx.coroutines.flow.first
+import kotlinx.coroutines.launch
 
 private data class PermissionChecklistItem(
     val id: String,
@@ -110,10 +113,25 @@ fun PermissionsChecklistScreen(
         isBatteryUnrestricted = NotificationHelper.isIgnoringBatteryOptimizations(context)
     }
 
-    DisposableEffect(lifecycleOwner) {
+    val scope = androidx.compose.runtime.rememberCoroutineScope()
+
+    DisposableEffect(lifecycleOwner, role) {
         val observer = LifecycleEventObserver { _, event ->
             if (event == Lifecycle.Event.ON_RESUME) {
                 refreshStates()
+                if (role == UserRole.CHILD) {
+                    scope.launch {
+                        val prefs = UserPreferencesRepository(context).preferences.first()
+                        if (prefs.schedule.enabled) {
+                            JourneyAlarmScheduler.syncAlarmsAndCurrentWindow(
+                                context = context,
+                                schedule = prefs.schedule,
+                                hasLocationPermission = LocationHelper.hasForegroundLocationPermission(context),
+                                completedJourneyId = prefs.completedJourneyId,
+                            )
+                        }
+                    }
+                }
             }
         }
         lifecycleOwner.lifecycle.addObserver(observer)
@@ -180,18 +198,23 @@ fun PermissionsChecklistScreen(
                     },
                 )
             )
-            add(
-                PermissionChecklistItem(
-                    id = "exact_alarm",
-                    title = "Alarms & Reminders (Exact Alarms)",
-                    description = "Starts and stops journey tracking strictly at your scheduled start and end times.",
-                    icon = Icons.Filled.Alarm,
-                    isGranted = canExactAlarms,
-                    actionLabel = "Open Alarm Settings",
-                    onAction = { JourneyAlarmScheduler.openExactAlarmSettings(context) },
-                )
-            )
         }
+
+        add(
+            PermissionChecklistItem(
+                id = "exact_alarm",
+                title = "Alarms & Reminders (Exact Alarms)",
+                description = if (role == UserRole.PARENT) {
+                    "Keeps background call-alert checks waking reliably when the app is closed or swiped away."
+                } else {
+                    "Starts and stops journey tracking strictly at your scheduled start and end times, even in Doze mode."
+                },
+                icon = Icons.Filled.Alarm,
+                isGranted = canExactAlarms,
+                actionLabel = "Open Alarm Settings",
+                onAction = { JourneyAlarmScheduler.openExactAlarmSettings(context) },
+            )
+        )
 
         add(
             PermissionChecklistItem(
@@ -358,6 +381,60 @@ fun PermissionsChecklistScreen(
                 // Individual Permission Rows
                 items.forEach { item ->
                     PermissionChecklistCard(item = item)
+                }
+
+                // OEM Auto-Launch & Background Activity Helper Card
+                val oemGuidance = remember { NotificationHelper.oemBackgroundGuidance() }
+                ElevatedCard(
+                    shape = MaterialTheme.shapes.large,
+                    colors = CardDefaults.elevatedCardColors(
+                        containerColor = MaterialTheme.colorScheme.secondaryContainer,
+                    ),
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .testTag("oem_background_helper_card"),
+                ) {
+                    Column(
+                        modifier = Modifier.padding(18.dp),
+                        verticalArrangement = Arrangement.spacedBy(10.dp),
+                    ) {
+                        Row(
+                            verticalAlignment = Alignment.CenterVertically,
+                            horizontalArrangement = Arrangement.spacedBy(10.dp),
+                        ) {
+                            Icon(
+                                imageVector = Icons.Filled.BatteryChargingFull,
+                                contentDescription = null,
+                                tint = MaterialTheme.colorScheme.onSecondaryContainer,
+                                modifier = Modifier.size(22.dp),
+                            )
+                            Text(
+                                text = stringResource(R.string.permissions_oem_title),
+                                style = MaterialTheme.typography.titleMedium,
+                                color = MaterialTheme.colorScheme.onSecondaryContainer,
+                            )
+                        }
+                        Text(
+                            text = oemGuidance,
+                            style = MaterialTheme.typography.bodySmall,
+                            color = MaterialTheme.colorScheme.onSecondaryContainer.copy(alpha = 0.9f),
+                        )
+                        FilledTonalButton(
+                            onClick = { NotificationHelper.openOemAutoStartSettings(context) },
+                            modifier = Modifier
+                                .fillMaxWidth()
+                                .minimumInteractiveComponentSize()
+                                .testTag("open_oem_autostart_button"),
+                        ) {
+                            Icon(
+                                imageVector = Icons.Filled.Settings,
+                                contentDescription = null,
+                                modifier = Modifier.size(18.dp),
+                            )
+                            Spacer(modifier = Modifier.width(8.dp))
+                            Text(stringResource(R.string.permissions_oem_button))
+                        }
+                    }
                 }
 
                 OutlinedButton(

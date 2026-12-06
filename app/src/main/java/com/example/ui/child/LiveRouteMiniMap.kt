@@ -122,11 +122,12 @@ fun LiveRouteMiniMapCard(
     isCheckingGps: Boolean,
     onRecenterGps: () -> Unit,
     modifier: Modifier = Modifier,
+    isParentView: Boolean = false,
 ) {
     val context = LocalContext.current
     val lifecycleOwner = LocalLifecycleOwner.current
-    val hasLocPerm = remember(telemetry.lastFixTimestampMillis) {
-        LocationHelper.hasForegroundLocationPermission(context)
+    val hasLocPerm = remember(telemetry.lastFixTimestampMillis, isParentView) {
+        if (isParentView) true else LocationHelper.hasForegroundLocationPermission(context)
     }
 
     var isExpanded by remember { mutableStateOf(false) }
@@ -516,20 +517,39 @@ fun LiveRouteMiniMapCard(
                     )
                     Column {
                         Text(
-                            text = "Live Route Map",
+                            text = if (isParentView) {
+                                "${pair.childName.ifBlank { "Child" }}'s Route Map"
+                            } else {
+                                "Live Route Map"
+                            },
                             style = MaterialTheme.typography.titleMedium,
                             fontWeight = FontWeight.SemiBold,
                         )
                         Text(
-                            text = when {
-                                !telemetry.locationServicesEnabled -> "Location Services OFF"
-                                !hasLocPerm -> "Grant Location permission to show live dot"
-                                displayLat != null -> {
-                                    val acc = telemetry.accuracyMeters?.let { " • ±${it.roundToInt()} m" }.orEmpty()
-                                    "Moving dot updates live$acc"
+                            text = if (isParentView) {
+                                when {
+                                    displayLat != null && telemetry.lastFixTimestampMillis > 0L -> {
+                                        val timeStr = java.text.SimpleDateFormat("h:mm a", Locale.getDefault())
+                                            .format(java.util.Date(telemetry.lastFixTimestampMillis))
+                                        val acc = telemetry.accuracyMeters?.let { " • ±${it.roundToInt()} m" }.orEmpty()
+                                        "Last seen $timeStr$acc"
+                                    }
+                                    displayLat != null -> "Showing last shared location"
+                                    stops.isNotEmpty() || pair.hasHomeConfigured ->
+                                        "Route ready • waiting for child's journey"
+                                    else -> "Waiting for child to add stops & home"
                                 }
-                                isCheckingGps -> "Finding your live GPS position…"
-                                else -> "Waiting for first GPS fix…"
+                            } else {
+                                when {
+                                    !telemetry.locationServicesEnabled -> "Location Services OFF"
+                                    !hasLocPerm -> "Grant Location permission to show live dot"
+                                    displayLat != null -> {
+                                        val acc = telemetry.accuracyMeters?.let { " • ±${it.roundToInt()} m" }.orEmpty()
+                                        "Moving dot updates live$acc"
+                                    }
+                                    isCheckingGps -> "Finding your live GPS position…"
+                                    else -> "Waiting for first GPS fix…"
+                                }
                             },
                             style = MaterialTheme.typography.bodySmall,
                             color = MaterialTheme.colorScheme.onSurfaceVariant,
@@ -553,7 +573,7 @@ fun LiveRouteMiniMapCard(
                 }
             }
 
-            if (!telemetry.locationServicesEnabled) {
+            if (!isParentView && !telemetry.locationServicesEnabled) {
                 Surface(
                     color = MaterialTheme.colorScheme.errorContainer,
                     shape = MaterialTheme.shapes.small,

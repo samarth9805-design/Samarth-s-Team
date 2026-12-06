@@ -67,6 +67,7 @@ class ParentListenerService : Service() {
         }
 
         explicitStopRequested = false
+        explicitStopFlag = false
         val myToken = sessionCounter.incrementAndGet()
         activeSessionToken = myToken
         instanceSessionToken = myToken
@@ -116,7 +117,7 @@ class ParentListenerService : Service() {
 
     override fun onTaskRemoved(rootIntent: Intent?) {
         super.onTaskRemoved(rootIntent)
-        if (!explicitStopRequested) {
+        if (!explicitStopRequested && !explicitStopFlag) {
             Log.i(TAG, "App removed from recents; scheduling immediate ParentWatchdog check/restart.")
             ParentWatchdogReceiver.scheduleImmediateRestart(applicationContext)
         }
@@ -225,6 +226,7 @@ class ParentListenerService : Service() {
 
     private fun stopListeningAndSelf() {
         explicitStopRequested = true
+        explicitStopFlag = true
         val stoppingToken = instanceSessionToken
         if (activeSessionToken == stoppingToken) {
             activeSessionToken = 0L
@@ -281,7 +283,7 @@ class ParentListenerService : Service() {
 
     override fun onDestroy() {
         val destroyedToken = instanceSessionToken
-        val shouldClearActiveFlag = explicitStopRequested
+        val shouldClearActiveFlag = explicitStopRequested || explicitStopFlag
         listenerJob?.cancel()
         unregisterConnectivityCallback()
         if (!shouldClearActiveFlag) {
@@ -319,9 +321,15 @@ class ParentListenerService : Service() {
 
         @Volatile
         private var activeSessionToken: Long = 0L
+        @Volatile
+        private var explicitStopFlag: Boolean = false
+
+        val isRunning: Boolean
+            get() = activeSessionToken != 0L
 
         fun start(context: Context, pairCode: String) {
             val appContext = context.applicationContext
+            explicitStopFlag = false
             val intent = Intent(appContext, ParentListenerService::class.java).apply {
                 action = ACTION_START_LISTENING
                 putExtra(EXTRA_PAIR_CODE, pairCode)
@@ -331,6 +339,7 @@ class ParentListenerService : Service() {
 
         fun stop(context: Context) {
             val appContext = context.applicationContext
+            explicitStopFlag = true
             activeSessionToken = 0L
             ParentWatchdogReceiver.cancel(appContext)
             val intent = Intent(appContext, ParentListenerService::class.java).apply {

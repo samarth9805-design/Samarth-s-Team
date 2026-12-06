@@ -4,6 +4,8 @@ import android.content.Context
 import android.util.Log
 import androidx.lifecycle.ViewModel
 import androidx.lifecycle.viewModelScope
+import com.example.data.model.CallStatus
+import com.example.data.model.ChildCallHistoryEntry
 import com.example.data.model.PairDocument
 import com.example.data.model.StopDocument
 import com.example.data.model.UserRole
@@ -15,6 +17,7 @@ import com.example.location.LocationHelper
 import com.example.receiver.ParentWatchdogReceiver
 import com.example.schedule.JourneyAlarmScheduler
 import com.example.service.JourneyTrackingService
+import com.example.service.NotificationHelper
 import com.example.service.ParentListenerService
 import com.example.service.TrackingTelemetry
 import com.google.firebase.firestore.FirebaseFirestoreException
@@ -49,6 +52,7 @@ sealed interface ChildPairingUiState {
         val triggeredStopIds: Set<String> = emptySet(),
         val telemetry: TrackingTelemetry = TrackingTelemetry(),
         val isCheckingGps: Boolean = false,
+        val callHistory: List<ChildCallHistoryEntry> = emptyList(),
     ) : ChildPairingUiState
 }
 
@@ -65,6 +69,7 @@ class ChildPairingViewModel(
     private val manualTelemetryFlow = MutableStateFlow<TrackingTelemetry?>(null)
     private val isCheckingGpsFlow = MutableStateFlow(false)
     private var observeJob: Job? = null
+    private var eventsSyncJob: Job? = null
 
     init {
         restoreExistingPairing()
@@ -139,6 +144,7 @@ class ChildPairingViewModel(
     fun leavePairing(context: Context) {
         val appContext = context.applicationContext
         observeJob?.cancel()
+        eventsSyncJob?.cancel()
         JourneyAlarmScheduler.cancelAlarms(appContext)
         JourneyTrackingService.stop(appContext)
         ParentListenerService.stop(appContext)
@@ -155,12 +161,86 @@ class ChildPairingViewModel(
     fun switchRole(context: Context, onSwitched: () -> Unit) {
         val appContext = context.applicationContext
         observeJob?.cancel()
+        eventsSyncJob?.cancel()
         JourneyAlarmScheduler.cancelAlarms(appContext)
         JourneyTrackingService.stop(appContext)
         ParentListenerService.stop(appContext)
         viewModelScope.launch {
             prefsRepository.clearAllRoleAndPairing()
             onSwitched()
+        }
+    }
+
+    fun startSyncingCallHistory(context: Context, pairCode: String) {
+        val appContext = context.applicationContext
+        eventsSyncJob?.cancel()
+        eventsSyncJob = viewModelScope.launch {
+            journeyRepository.observeChildEvents(pairCode)
+                .catch { Log.w(TAG, "Error observing child call outcomes for $pairCode", it) }
+                .collect { events ->
+                    if (events.isEmpty()) return@collect
+                    val entries = events
+                        .filter { it.id.isNotBlank() }
+                        .map { ev ->
+                            val createdMs = ev.createdAt?.toDate()?.time ?: System.currentTimeMillis()
+                            val updatedMs = ev.updatedAt?.toDate()?.time ?: createdMs
+                            ChildCallHistoryEntry(
+                                eventId = ev.id,
+                                stopName = ev.stopName.ifBlank { "Stop" },
+                                journeyId = ev.journeyId,
+                                status = CallStatus.fromStored(ev.callStatus, ev.handled),
+                                eventTimestampMillis = createdMs,
+                                updatedTimestampMillis = updatedMs,
+                            )
+                        }
+                    prefsRepository.upsertChildCallHistory(entries)
+                    val prefs = prefsRepository.preferences.first()
+                    val now = System.currentTimeMillis()
+                    entries
+                        .filter { it.status != CallStatus.PENDING }
+                        .forEach { entry ->
+                            val key = "${entry.eventId}:${entry.status.name}"
+                            if (key !in prefs.notifiedCallOutcomeIds) {
+                                val isRecent = (now - entry.updatedTimestampMillis) <= 30 * 60_000L
+                                if (isRecent) {
+                                    NotificationHelper.postChildParentCallStatusNotification(
+                                        context = appContext,
+                                        eventId = entry.eventId,
+                                        stopName = entry.stopName,
+                                        status = entry.status,
+                                    )
+                                }
+                                prefsRepository.markCallOutcomeNotified(key)
+                            }
+                        }
+                }
+        }
+    }
+
+    fun deleteCallHistoryEntry(eventId: String) {
+        viewModelScope.launch {
+            prefsRepository.deleteChildCallHistoryEntry(eventId)
+        }
+    }
+
+    fun clearCallHistory() {
+        viewModelScope.launch {
+            prefsRepository.clearChildCallHistory()
+        }
+    }
+
+    fun syncScheduleAlarmsIfReady(context: Context) {
+        val appContext = context.applicationContext
+        viewModelScope.launch {
+            val prefs = prefsRepository.preferences.first()
+            if (prefs.role == UserRole.CHILD && prefs.schedule.enabled) {
+                JourneyAlarmScheduler.syncAlarmsAndCurrentWindow(
+                    context = appContext,
+                    schedule = prefs.schedule,
+                    hasLocationPermission = LocationHelper.hasForegroundLocationPermission(appContext),
+                    completedJourneyId = prefs.completedJourneyId,
+                )
+            }
         }
     }
 
@@ -224,6 +304,7 @@ class ChildPairingViewModel(
                             triggeredStopIds = data.prefs.triggeredStopIds,
                             telemetry = data.telemetry,
                             isCheckingGps = data.isCheckingGps,
+                            callHistory = data.prefs.childCallHistory,
                         )
                     } else {
                         prefsRepository.clearTrackingState()
@@ -267,6 +348,16 @@ class ChildPairingViewModel(
                         statusNote = null,
                     )
                     val prefs = prefsRepository.preferences.first()
+                    val pairCode = prefs.activePairCode.orEmpty()
+                    if (pairCode.isNotBlank() && prefs.trackingActive) {
+                        journeyRepository.publishChildLiveLocation(
+                            context = appContext,
+                            pairCode = pairCode,
+                            latitude = fix.first,
+                            longitude = fix.second,
+                            accuracyMeters = null,
+                        )
+                    }
                     if (prefs.trackingActive) {
                         ArrivalProcessor.processLocationOrGeofences(
                             context = appContext,
@@ -306,6 +397,16 @@ class ChildPairingViewModel(
         )
         viewModelScope.launch {
             val prefs = prefsRepository.preferences.first()
+            val pairCode = prefs.activePairCode.orEmpty()
+            if (pairCode.isNotBlank() && prefs.trackingActive) {
+                journeyRepository.publishChildLiveLocation(
+                    context = appContext,
+                    pairCode = pairCode,
+                    latitude = latitude,
+                    longitude = longitude,
+                    accuracyMeters = accuracyMeters,
+                )
+            }
             if (prefs.trackingActive) {
                 ArrivalProcessor.processLocationOrGeofences(
                     context = appContext,
@@ -336,6 +437,7 @@ class ChildPairingViewModel(
 
     override fun onCleared() {
         observeJob?.cancel()
+        eventsSyncJob?.cancel()
         super.onCleared()
     }
 

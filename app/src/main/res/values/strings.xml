@@ -52,9 +52,12 @@
     <string name="parent_connection_issue">Connection issue</string>
     <string name="parent_resume_listening_title">Resume ReachCall alerts</string>
     <string name="parent_resume_listening_text">Tap to resume listening for your child\'s stop updates after reboot.</string>
+    <string name="child_start_tracking_notice_title">Scheduled journey ready</string>
+    <string name="child_start_tracking_notice_text">Tap to open ReachCall and start location tracking for this commute window.</string>
 
     <!-- Incoming Call & TTS -->
     <string name="incoming_call_channel_name">Journey Call Alerts</string>
+    <string name="incoming_call_bg_channel_name">Background Journey Call Alerts</string>
     <string name="incoming_call_title">ReachCall Update</string>
     <string name="incoming_call_ringing">Incoming journey update…</string>
     <string name="incoming_call_speaking">Speaking update…</string>
@@ -105,6 +108,26 @@
     <string name="permissions_granted">Granted</string>
     <string name="permissions_action_needed">Setup needed</string>
     <string name="permissions_open_app_settings">Open Android App Settings</string>
+    <string name="permissions_oem_title">Phone Auto-Launch &amp; Background</string>
+    <string name="permissions_oem_button">Open Background &amp; Auto-Launch</string>
+
+    <!-- Child Call Status History -->
+    <string name="child_call_history_title">Call Alerts History</string>
+    <string name="child_call_history_subtitle">Saved here until you delete them. Shows when your parent picks up.</string>
+    <string name="child_call_history_empty">No stop call alerts yet. When you cross a stop during a journey, whether your parent picked up will appear here.</string>
+    <string name="child_call_history_clear_all">Clear history</string>
+    <string name="child_call_history_clear_confirm_title">Clear call history?</string>
+    <string name="child_call_history_clear_confirm_body">This removes all saved call alert records from this phone.</string>
+    <string name="child_call_history_delete_cd">Delete alert entry</string>
+    <string name="child_ack_channel_name">Parent Call Responses</string>
+    <string name="child_ack_answered_title">Parent picked up your call</string>
+    <string name="child_ack_answered_body">Your parent answered the update for %1$s.</string>
+    <string name="child_ack_declined_title">Parent declined your call</string>
+    <string name="child_ack_declined_body">The update call for %1$s was declined.</string>
+    <string name="child_ack_missed_title">Parent missed your call</string>
+    <string name="child_ack_missed_body">The update call for %1$s went unanswered.</string>
+    <string name="child_ack_handled_title">Parent received your update</string>
+    <string name="child_ack_handled_body">Your parent acknowledged the update for %1$s.</string>
 
     <!-- Common -->
     <string name="retry">Retry</string>

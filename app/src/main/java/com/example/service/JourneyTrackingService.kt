@@ -68,8 +68,17 @@ class JourneyTrackingService : Service() {
 
     @Volatile
     private var instanceSessionToken: Long = 0L
+    @Volatile
+    private var explicitStopRequested: Boolean = false
+    @Volatile
+    private var activeJourneyId: String = ""
+    @Volatile
+    private var activeEndMillis: Long = 0L
     private var networkCallback: ConnectivityManager.NetworkCallback? = null
     private var activeLocationCallback: LocationCallback? = null
+    private var eventAckJob: kotlinx.coroutines.Job? = null
+    @Volatile
+    private var activePairCode: String = ""
 
     override fun onCreate() {
         super.onCreate()
@@ -105,6 +114,9 @@ class JourneyTrackingService : Service() {
             return START_STICKY
         }
 
+        explicitStopRequested = false
+        explicitStopFlag = false
+
         val myToken = sessionCounter.incrementAndGet()
         activeSessionToken = myToken
         instanceSessionToken = myToken
@@ -123,6 +135,7 @@ class JourneyTrackingService : Service() {
         } catch (e: Exception) {
             Log.e(TAG, "Failed to enter foreground mode for location tracking", e)
             if (activeSessionToken == myToken) activeSessionToken = 0L
+            NotificationHelper.postStartJourneyNotification(applicationContext)
             stopSelf()
             return START_NOT_STICKY
         }
@@ -135,9 +148,17 @@ class JourneyTrackingService : Service() {
 
         serviceScope.launch {
             val prefs = prefsRepository.preferences.first()
+            val resolvedEndMillis = if (providedEndMillis > 0L) providedEndMillis else prefs.activeJourneyEndMillis
             val journeyId = providedJourneyId.ifBlank {
                 prefs.activeJourneyId.ifBlank { "j_${System.currentTimeMillis()}" }
             }
+            if (resolvedEndMillis in 1L..System.currentTimeMillis()) {
+                Log.i(TAG, "Journey $journeyId already ended; stopping restored service.")
+                stopTrackingAndSelf()
+                return@launch
+            }
+            activeJourneyId = journeyId
+            activeEndMillis = resolvedEndMillis
 
             // Check initial GPS fix so we know if the child started while already at Home
             val locEnabled = LocationHelper.isLocationServicesEnabled(applicationContext)
@@ -164,15 +185,28 @@ class JourneyTrackingService : Service() {
 
             prefsMutex.withLock {
                 if (activeSessionToken == myToken) {
-                    prefsRepository.setTrackingStarted(journeyId, providedEndMillis, startedInsideHome)
+                    prefsRepository.setTrackingStarted(journeyId, resolvedEndMillis, startedInsideHome)
                 }
             }
 
             if (activeSessionToken == myToken) {
                 val updatedPrefs = prefsRepository.preferences.first()
+                activePairCode = updatedPrefs.activePairCode.orEmpty()
+                if (activePairCode.isNotBlank()) {
+                    startObservingParentCallResponses(activePairCode)
+                }
                 registerGeofences(updatedPrefs)
                 journeyRepository.flushPendingArrivalEvents(applicationContext, prefsRepository)
                 if (initialFix != null) {
+                    if (activePairCode.isNotBlank()) {
+                        journeyRepository.publishChildLiveLocation(
+                            context = applicationContext,
+                            pairCode = activePairCode,
+                            latitude = initialFix.first,
+                            longitude = initialFix.second,
+                            accuracyMeters = null,
+                        )
+                    }
                     ArrivalProcessor.processLocationOrGeofences(
                         context = applicationContext,
                         latitude = initialFix.first,
@@ -231,6 +265,16 @@ class JourneyTrackingService : Service() {
                     locationServicesEnabled = LocationHelper.isLocationServicesEnabled(applicationContext),
                 )
                 serviceScope.launch {
+                    val code = activePairCode
+                    if (code.isNotBlank()) {
+                        journeyRepository.publishChildLiveLocation(
+                            context = applicationContext,
+                            pairCode = code,
+                            latitude = location.latitude,
+                            longitude = location.longitude,
+                            accuracyMeters = if (location.hasAccuracy()) location.accuracy else null,
+                        )
+                    }
                     ArrivalProcessor.processLocationOrGeofences(
                         context = applicationContext,
                         latitude = location.latitude,
@@ -341,7 +385,60 @@ class JourneyTrackingService : Service() {
         }
     }
 
+    private fun startObservingParentCallResponses(pairCode: String) {
+        eventAckJob?.cancel()
+        eventAckJob = serviceScope.launch {
+            try {
+                journeyRepository.observeChildEvents(pairCode).collect { events ->
+                    if (events.isEmpty()) return@collect
+                    val historyEntries = events
+                        .filter { it.id.isNotBlank() }
+                        .map { ev ->
+                            val createdMs = ev.createdAt?.toDate()?.time ?: System.currentTimeMillis()
+                            val updatedMs = ev.updatedAt?.toDate()?.time ?: createdMs
+                            com.example.data.model.ChildCallHistoryEntry(
+                                eventId = ev.id,
+                                stopName = ev.stopName.ifBlank { "Stop" },
+                                journeyId = ev.journeyId,
+                                status = com.example.data.model.CallStatus.fromStored(ev.callStatus, ev.handled),
+                                eventTimestampMillis = createdMs,
+                                updatedTimestampMillis = updatedMs,
+                            )
+                        }
+                    prefsRepository.upsertChildCallHistory(historyEntries)
+                    val prefs = prefsRepository.preferences.first()
+                    val now = System.currentTimeMillis()
+                    historyEntries
+                        .filter { it.status != com.example.data.model.CallStatus.PENDING }
+                        .forEach { entry ->
+                            val key = "${entry.eventId}:${entry.status.name}"
+                            if (key !in prefs.notifiedCallOutcomeIds) {
+                                val isRecent = (now - entry.updatedTimestampMillis) <= 30 * 60_000L
+                                if (isRecent) {
+                                    NotificationHelper.postChildParentCallStatusNotification(
+                                        context = applicationContext,
+                                        eventId = entry.eventId,
+                                        stopName = entry.stopName,
+                                        status = entry.status,
+                                    )
+                                }
+                                prefsRepository.markCallOutcomeNotified(key)
+                            }
+                        }
+                }
+            } catch (e: kotlinx.coroutines.CancellationException) {
+                throw e
+            } catch (e: Exception) {
+                Log.w(TAG, "Unable to observe parent call outcomes in tracking service", e)
+            }
+        }
+    }
+
     private fun stopTrackingAndSelf() {
+        explicitStopRequested = true
+        explicitStopFlag = true
+        eventAckJob?.cancel()
+        eventAckJob = null
         val stoppingToken = instanceSessionToken
         if (activeSessionToken == stoppingToken) {
             activeSessionToken = 0L
@@ -357,6 +454,20 @@ class JourneyTrackingService : Service() {
             }
             stopForeground(STOP_FOREGROUND_REMOVE)
             stopSelf()
+        }
+    }
+
+    override fun onTaskRemoved(rootIntent: Intent?) {
+        super.onTaskRemoved(rootIntent)
+        val shouldStop = explicitStopRequested || explicitStopFlag
+        val endMs = activeEndMillis
+        if (!shouldStop && (endMs == 0L || endMs > System.currentTimeMillis())) {
+            Log.i(TAG, "App removed from recents during active journey; scheduling tracking restart check.")
+            com.example.schedule.JourneyAlarmScheduler.scheduleImmediateRestart(
+                context = applicationContext,
+                journeyId = activeJourneyId,
+                endMillis = endMs,
+            )
         }
     }
 
@@ -406,17 +517,28 @@ class JourneyTrackingService : Service() {
 
     override fun onDestroy() {
         val destroyedToken = instanceSessionToken
+        val shouldClearState = explicitStopRequested || explicitStopFlag
+        eventAckJob?.cancel()
+        eventAckJob = null
         unregisterConnectivityCallback()
         stopBackupLocationUpdates()
-        if (activeSessionToken == 0L || activeSessionToken == destroyedToken) {
+        if (shouldClearState && (activeSessionToken == 0L || activeSessionToken == destroyedToken)) {
             geofencingClient.removeGeofences(geofencePendingIntent())
+        } else if (!shouldClearState && (activeEndMillis == 0L || activeEndMillis > System.currentTimeMillis())) {
+            com.example.schedule.JourneyAlarmScheduler.scheduleImmediateRestart(
+                context = applicationContext,
+                journeyId = activeJourneyId,
+                endMillis = activeEndMillis,
+            )
         }
         CoroutineScope(SupervisorJob() + Dispatchers.IO).launch {
             withContext(NonCancellable) {
                 prefsMutex.withLock {
                     if (activeSessionToken == 0L || activeSessionToken == destroyedToken) {
                         activeSessionToken = 0L
-                        prefsRepository.clearTrackingState()
+                        if (shouldClearState) {
+                            prefsRepository.clearTrackingState()
+                        }
                     }
                 }
             }
@@ -446,8 +568,11 @@ class JourneyTrackingService : Service() {
 
         @Volatile
         private var activeSessionToken: Long = 0L
+        @Volatile
+        private var explicitStopFlag: Boolean = false
 
         fun startIntent(context: Context, journeyId: String, endMillis: Long): Intent {
+            explicitStopFlag = false
             return Intent(context, JourneyTrackingService::class.java).apply {
                 action = ACTION_START_TRACKING
                 putExtra(EXTRA_JOURNEY_ID, journeyId)
@@ -470,6 +595,7 @@ class JourneyTrackingService : Service() {
 
         fun stop(context: Context) {
             val appContext = context.applicationContext
+            explicitStopFlag = true
             activeSessionToken = 0L
             val intent = Intent(appContext, JourneyTrackingService::class.java).apply {
                 action = ACTION_STOP_TRACKING

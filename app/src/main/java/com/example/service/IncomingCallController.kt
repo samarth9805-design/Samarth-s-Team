@@ -90,6 +90,7 @@ object IncomingCallController {
 
     private const val TAG = "IncomingCallCtrl"
     private const val CALL_CHANNEL_ID = "reachcall_incoming_call_v5"
+    private const val CALL_FALLBACK_CHANNEL_ID = "reachcall_incoming_call_bg_v1"
     private val LEGACY_CALL_CHANNEL_IDS = listOf(
         "reachcall_incoming_call",
         "reachcall_incoming_call_v2",
@@ -105,6 +106,7 @@ object IncomingCallController {
     private val controllerScope = CoroutineScope(SupervisorJob() + Dispatchers.Main.immediate)
     private val seenEventIds: MutableSet<String> = Collections.synchronizedSet(mutableSetOf())
     private val scheduledEventIds: MutableSet<String> = Collections.synchronizedSet(mutableSetOf())
+    private val answeredEventIds: MutableSet<String> = Collections.synchronizedSet(mutableSetOf())
     private val queueLock = Any()
     private val pendingCallQueue = ArrayDeque<QueuedCallEvent>()
 
@@ -135,23 +137,43 @@ object IncomingCallController {
             LEGACY_CALL_CHANNEL_IDS.forEach { oldId ->
                 runCatching { nm.deleteNotificationChannel(oldId) }
             }
-            val existing = nm.getNotificationChannel(CALL_CHANNEL_ID)
-            if (existing != null) return
-
-            val channel = NotificationChannel(
-                CALL_CHANNEL_ID,
-                context.getString(R.string.incoming_call_channel_name),
-                NotificationManager.IMPORTANCE_HIGH,
-            ).apply {
-                description = "High-priority incoming journey call alerts when your child crosses a stop."
-                lockscreenVisibility = Notification.VISIBILITY_PUBLIC
-                setBypassDnd(true)
-                enableVibration(true)
-                vibrationPattern = longArrayOf(0L, 500L, 180L, 500L)
-                // IncomingCallController drives continuous ringtone playback reliably across all modes/OEMs
-                setSound(null, null)
+            if (nm.getNotificationChannel(CALL_CHANNEL_ID) == null) {
+                val channel = NotificationChannel(
+                    CALL_CHANNEL_ID,
+                    context.getString(R.string.incoming_call_channel_name),
+                    NotificationManager.IMPORTANCE_HIGH,
+                ).apply {
+                    description = "High-priority incoming journey call alerts when your child crosses a stop."
+                    lockscreenVisibility = Notification.VISIBILITY_PUBLIC
+                    setBypassDnd(true)
+                    enableVibration(true)
+                    vibrationPattern = longArrayOf(0L, 500L, 180L, 500L)
+                    // IncomingCallController drives continuous ringtone playback when foreground service is active
+                    setSound(null, null)
+                }
+                nm.createNotificationChannel(channel)
             }
-            nm.createNotificationChannel(channel)
+            if (nm.getNotificationChannel(CALL_FALLBACK_CHANNEL_ID) == null) {
+                val ringtoneUri = resolveAlertAudioUri(context)
+                    ?: RingtoneManager.getDefaultUri(RingtoneManager.TYPE_RINGTONE)
+                val ringAttrs = AudioAttributes.Builder()
+                    .setUsage(AudioAttributes.USAGE_NOTIFICATION_RINGTONE)
+                    .setContentType(AudioAttributes.CONTENT_TYPE_SONIFICATION)
+                    .build()
+                val bgChannel = NotificationChannel(
+                    CALL_FALLBACK_CHANNEL_ID,
+                    context.getString(R.string.incoming_call_bg_channel_name),
+                    NotificationManager.IMPORTANCE_HIGH,
+                ).apply {
+                    description = "System-rung call alerts when the parent app is closed in the background."
+                    lockscreenVisibility = Notification.VISIBILITY_PUBLIC
+                    setBypassDnd(true)
+                    enableVibration(true)
+                    vibrationPattern = longArrayOf(0L, 500L, 180L, 500L)
+                    setSound(ringtoneUri, ringAttrs)
+                }
+                nm.createNotificationChannel(bgChannel)
+            }
         }
     }
 
@@ -199,12 +221,52 @@ object IncomingCallController {
         }
     }
 
+    /**
+     * Suspends until the incoming call notification & ringing are posted on the main thread,
+     * so a background BroadcastReceiver does not call pendingResult.finish() before delivery.
+     */
+    suspend fun triggerIncomingCallFromBackground(
+        context: Context,
+        pairCode: String,
+        event: JourneyEventDocument,
+        useSystemNotificationSound: Boolean,
+    ) {
+        val appContext = context.applicationContext
+        if (event.id.isBlank()) return
+        withContext(Dispatchers.Main.immediate) {
+            if (event.id in seenEventIds) {
+                Log.i(TAG, "Background event ${event.id} already seen in this session; skipping.")
+                return@withContext
+            }
+            scheduledEventIds.remove(event.id)
+            val current = _callState.value
+            if (current != null && current.phase != CallPhase.ENDED) {
+                synchronized(queueLock) {
+                    if (current.eventId != event.id &&
+                        pendingCallQueue.none { it.event.id == event.id } &&
+                        pendingCallQueue.size < MAX_QUEUED_CALLS
+                    ) {
+                        pendingCallQueue.addLast(QueuedCallEvent(pairCode, event))
+                    }
+                }
+                return@withContext
+            }
+            beginCallOnMain(
+                appContext = appContext,
+                pairCode = pairCode,
+                event = event,
+                useSystemNotificationSound = useSystemNotificationSound,
+            )
+        }
+    }
+
     fun isEventSeenInSession(eventId: String): Boolean = eventId in seenEventIds
 
     private fun beginCallOnMain(
         appContext: Context,
         pairCode: String,
         event: JourneyEventDocument,
+        useSystemNotificationSound: Boolean = false,
     ) {
         if (!seenEventIds.add(event.id)) {
             Log.i(TAG, "Event ${event.id} already handled/seen in this session; skipping.")
@@ -233,9 +295,11 @@ object IncomingCallController {
             isDeviceAudioMuted = audioPlan.isDeviceMuted,
         )
 
-        requestCallAudioFocus(appContext, isSpeech = false, ringAudioUsage = audioPlan.audioUsage)
-        startRingtone(appContext, audioPlan)
-        startVibration(appContext)
+        if (!useSystemNotificationSound) {
+            requestCallAudioFocus(appContext, isSpeech = false, ringAudioUsage = audioPlan.audioUsage)
+            startRingtone(appContext, audioPlan)
+            startVibration(appContext)
+        }
         startRingTimeout(appContext, pairCode, event.id)
         postIncomingCallNotification(
             context = appContext,
@@ -243,6 +307,7 @@ object IncomingCallController {
             eventId = event.id,
             childName = childName,
             stopName = stopName,
+            useSystemNotificationSound = useSystemNotificationSound,
         )
         tryLaunchIncomingCallActivity(appContext, pairCode, event.id, childName, stopName)
     }
@@ -343,6 +408,22 @@ object IncomingCallController {
                 isDeviceAudioMuted = mediaMuted,
             )
 
+            answeredEventIds.add(activeEventId)
+            seenEventIds.add(activeEventId)
+            controllerScope.launch(Dispatchers.IO) {
+                val prefsRepo = UserPreferencesRepository(appContext)
+                prefsRepo.markEventLocallyHandled(activeEventId)
+                val result = JourneyRepository(appContext).markEventHandledOnce(
+                    context = appContext,
+                    pairCode = activePairCode,
+                    eventId = activeEventId,
+                    callStatus = "ANSWERED",
+                )
+                if (result.isFailure) {
+                    prefsRepo.enqueuePendingHandledEvent(activePairCode, activeEventId, "ANSWERED")
+                }
+            }
+
             speakUpdateWithTts(appContext, activePairCode, activeEventId, message)
         }
     }
@@ -351,12 +432,19 @@ object IncomingCallController {
         context: Context,
         pairCodeOverride: String? = null,
         eventIdOverride: String? = null,
+        isTimeout: Boolean = false,
     ) {
         val appContext = context.applicationContext
         controllerScope.launch {
             val current = _callState.value
             val pairCode = current?.pairCode ?: pairCodeOverride.orEmpty()
             val eventId = current?.eventId ?: eventIdOverride.orEmpty()
+            val wasAnswered = (eventId in answeredEventIds) || (current?.phase == CallPhase.SPEAKING)
+            val outcomeStatus = when {
+                wasAnswered -> "ANSWERED"
+                isTimeout -> "MISSED"
+                else -> "DECLINED"
+            }
 
             ringTimeoutJob?.cancel()
             ringTimeoutJob = null
@@ -373,9 +461,14 @@ object IncomingCallController {
                 controllerScope.launch(Dispatchers.IO) {
                     val prefsRepo = UserPreferencesRepository(appContext)
                     prefsRepo.markEventLocallyHandled(eventId)
-                    val result = JourneyRepository(appContext).markEventHandledOnce(appContext, pairCode, eventId)
+                    val result = JourneyRepository(appContext).markEventHandledOnce(
+                        context = appContext,
+                        pairCode = pairCode,
+                        eventId = eventId,
+                        callStatus = outcomeStatus,
+                    )
                     if (result.isFailure) {
-                        prefsRepo.enqueuePendingHandledEvent(pairCode, eventId)
+                        prefsRepo.enqueuePendingHandledEvent(pairCode, eventId, outcomeStatus)
                     }
                 }
             }
@@ -410,6 +503,7 @@ object IncomingCallController {
     fun resetSessionHistory() {
         seenEventIds.clear()
         scheduledEventIds.clear()
+        answeredEventIds.clear()
         synchronized(queueLock) {
             pendingCallQueue.clear()
         }
@@ -428,8 +522,8 @@ object IncomingCallController {
             }
             val current = _callState.value
             if (current != null && current.eventId == eventId && current.phase == CallPhase.RINGING) {
-                Log.i(TAG, "Unanswered call timed out after 30s; marking event $eventId handled.")
-                declineOrHangUp(context, pairCode, eventId)
+                Log.i(TAG, "Unanswered call timed out after 30s; marking event $eventId missed.")
+                declineOrHangUp(context, pairCode, eventId, isTimeout = true)
             }
         }
     }
@@ -512,6 +606,7 @@ object IncomingCallController {
         eventId: String,
         childName: String,
         stopName: String,
+        useSystemNotificationSound: Boolean = false,
     ) {
         if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.TIRAMISU &&
             ContextCompat.checkSelfPermission(context, Manifest.permission.POST_NOTIFICATIONS) != PackageManager.PERMISSION_GRANTED
@@ -578,7 +673,8 @@ object IncomingCallController {
             .setImportant(true)
             .build()
 
-        val builder = NotificationCompat.Builder(context, CALL_CHANNEL_ID)
+        val channelId = if (useSystemNotificationSound) CALL_FALLBACK_CHANNEL_ID else CALL_CHANNEL_ID
+        val builder = NotificationCompat.Builder(context, channelId)
             .setSmallIcon(R.drawable.ic_stat_reachcall)
             .setContentTitle(context.getString(R.string.incoming_call_title))
             .setContentText("$childName crossed $stopName")
@@ -600,8 +696,13 @@ object IncomingCallController {
             )
             .setFullScreenIntent(fullScreenPendingIntent, true)
 
+        val notification = builder.build().apply {
+            if (useSystemNotificationSound) {
+                flags = flags or Notification.FLAG_INSISTENT
+            }
+        }
         val nm = context.getSystemService(NotificationManager::class.java) ?: return
-        nm.notify(CALL_NOTIFICATION_ID, builder.build())
+        nm.notify(CALL_NOTIFICATION_ID, notification)
     }
 
     private fun cancelIncomingCallNotification(context: Context) {
