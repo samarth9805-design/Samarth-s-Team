@@ -30,16 +30,41 @@ class JourneyAlarmReceiver : BroadcastReceiver() {
                     Log.i(TAG, "Skipping expired journey start alarm for $journeyId")
                     return
                 }
+                com.example.schedule.ReachCallWatchdogJobService.ensureScheduled(appContext)
                 if (LocationHelper.hasForegroundLocationPermission(appContext)) {
                     Log.i(TAG, "Alarm starting journey $journeyId")
-                    try {
+                    val startedFgs = try {
                         ContextCompat.startForegroundService(
                             appContext,
                             JourneyTrackingService.startIntent(appContext, journeyId, endMillis),
                         )
+                        true
                     } catch (e: Exception) {
-                        Log.w(TAG, "OS blocked background JourneyTrackingService start; posting reminder notification.", e)
+                        Log.w(TAG, "OS blocked background JourneyTrackingService start; running goAsync GPS check & posting notice.", e)
                         com.example.service.NotificationHelper.postStartJourneyNotification(appContext)
+                        false
+                    }
+                    if (!startedFgs) {
+                        val pendingResult = goAsync()
+                        CoroutineScope(SupervisorJob() + Dispatchers.IO).launch {
+                            try {
+                                val prefsRepo = UserPreferencesRepository(appContext)
+                                val journeyRepo = com.example.data.repository.JourneyRepository(appContext)
+                                val resolvedId = journeyId.ifBlank { "j_${System.currentTimeMillis()}" }
+                                prefsRepo.setTrackingStarted(resolvedId, endMillis, startedInsideHome = false)
+                                val fix = LocationHelper.fetchCurrentCoordinates(appContext).getOrNull()
+                                if (fix != null) {
+                                    com.example.location.ArrivalProcessor.processLocationOrGeofences(
+                                        context = appContext,
+                                        latitude = fix.first,
+                                        longitude = fix.second,
+                                    )
+                                }
+                                journeyRepo.flushPendingArrivalEvents(appContext, prefsRepo)
+                            } finally {
+                                pendingResult.finish()
+                            }
+                        }
                     }
                 } else {
                     Log.w(TAG, "Location permission missing at scheduled start.")

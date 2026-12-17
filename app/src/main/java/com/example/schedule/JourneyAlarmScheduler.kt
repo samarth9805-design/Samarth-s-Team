@@ -64,18 +64,24 @@ object JourneyAlarmScheduler {
         cancelAlarms(appContext)
 
         if (!schedule.enabled || schedule.daysOfWeek.isEmpty() || schedule.startMinutes == schedule.endMinutes) {
-            JourneyTrackingService.stop(appContext)
+            if (JourneyTrackingService.isInForeground) {
+                JourneyTrackingService.stop(appContext)
+            }
             return
         }
 
+        ReachCallWatchdogJobService.ensureScheduled(appContext)
+
         val window = computeCurrentOrNextWindow(schedule, nowMillis) ?: run {
-            JourneyTrackingService.stop(appContext)
+            if (JourneyTrackingService.isInForeground) {
+                JourneyTrackingService.stop(appContext)
+            }
             return
         }
 
         if (window.isCurrentlyActive) {
             if (window.journeyId != completedJourneyId) {
-                if (hasLocationPermission) {
+                if (hasLocationPermission && !JourneyTrackingService.isActivelyTrackingWindow(window.journeyId)) {
                     try {
                         ContextCompat.startForegroundService(
                             appContext,
@@ -83,6 +89,7 @@ object JourneyAlarmScheduler {
                         )
                     } catch (e: Exception) {
                         Log.w(TAG, "Unable to start JourneyTrackingService in current state", e)
+                        com.example.service.NotificationHelper.postStartJourneyNotification(appContext)
                     }
                 }
                 scheduleExactAlarm(
@@ -93,7 +100,7 @@ object JourneyAlarmScheduler {
                     journeyId = window.journeyId,
                     endMillis = window.endMillis,
                 )
-            } else {
+            } else if (JourneyTrackingService.isInForeground) {
                 JourneyTrackingService.stop(appContext)
             }
             // Also schedule the following window after this one ends
@@ -109,7 +116,9 @@ object JourneyAlarmScheduler {
                 )
             }
         } else {
-            JourneyTrackingService.stop(appContext)
+            if (JourneyTrackingService.isInForeground) {
+                JourneyTrackingService.stop(appContext)
+            }
             scheduleExactAlarm(
                 context = appContext,
                 action = JourneyAlarmReceiver.ACTION_START_JOURNEY,

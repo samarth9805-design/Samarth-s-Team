@@ -24,6 +24,7 @@ object ArrivalProcessor {
     private const val EARTH_RADIUS_METERS = 6_371_000.0
     private const val HOME_EXIT_MULTIPLIER = 1.25
     private const val STARTUP_HOME_GRACE_MILLIS = 45_000L
+    private const val MAX_SEGMENT_INTERPOLATION_METERS = 2_500.0
 
     private val evaluationMutex = Mutex()
 
@@ -42,10 +43,43 @@ object ArrivalProcessor {
         return EARTH_RADIUS_METERS * c
     }
 
+    /**
+     * Computes minimum distance in meters from [pointLat, pointLng] to the line segment [A -> B].
+     * Catches fast-moving vehicle crossings where consecutive GPS fixes straddle a stop circle.
+     */
+    fun distancePointToSegmentMeters(
+        pointLat: Double,
+        pointLng: Double,
+        segLatA: Double,
+        segLngA: Double,
+        segLatB: Double,
+        segLngB: Double,
+    ): Double {
+        val refLatRad = Math.toRadians(pointLat)
+        val cosLat = cos(refLatRad).coerceAtLeast(0.01)
+        val ax = Math.toRadians(segLngA - pointLng) * cosLat * EARTH_RADIUS_METERS
+        val ay = Math.toRadians(segLatA - pointLat) * EARTH_RADIUS_METERS
+        val bx = Math.toRadians(segLngB - pointLng) * cosLat * EARTH_RADIUS_METERS
+        val by = Math.toRadians(segLatB - pointLat) * EARTH_RADIUS_METERS
+
+        val dx = bx - ax
+        val dy = by - ay
+        val lenSq = dx * dx + dy * dy
+        if (lenSq <= 1e-6) {
+            return distanceMeters(pointLat, pointLng, segLatA, segLngA)
+        }
+        val t = (-(ax * dx + ay * dy) / lenSq).coerceIn(0.0, 1.0)
+        val closestLat = segLatA + t * (segLatB - segLatA)
+        val closestLng = segLngA + t * (segLngB - segLngA)
+        return distanceMeters(pointLat, pointLng, closestLat, closestLng)
+    }
+
     suspend fun processLocationOrGeofences(
         context: Context,
         latitude: Double? = null,
         longitude: Double? = null,
+        previousLatitude: Double? = null,
+        previousLongitude: Double? = null,
         triggeringIds: Set<String> = emptySet(),
         nowMillis: Long = System.currentTimeMillis(),
         allowImmediateHomeCompletion: Boolean = false,
@@ -62,6 +96,12 @@ object ArrivalProcessor {
             val pairCode = prefs.activePairCode
             val parentUserId = prefs.parentUserId
 
+            val canInterpolateSegment = latitude != null &&
+                longitude != null &&
+                previousLatitude != null &&
+                previousLongitude != null &&
+                distanceMeters(previousLatitude, previousLongitude, latitude, longitude) <= MAX_SEGMENT_INTERPOLATION_METERS
+
             // 1. Always process all entered stops BEFORE checking Home arrival so overlapping Stop/Home still notifies Parent.
             if (!pairCode.isNullOrBlank() && parentUserId.isNotBlank()) {
                 val journeyRepo = JourneyRepository(appContext)
@@ -69,8 +109,20 @@ object ArrivalProcessor {
                     addAll(triggeringIds.filterNot { it == JourneyTrackingService.HOME_GEOFENCE_ID })
                     if (latitude != null && longitude != null) {
                         prefs.cachedStops.forEach { stop ->
-                            val dist = distanceMeters(latitude, longitude, stop.latitude, stop.longitude)
-                            if (dist <= stop.radiusMeters.coerceIn(50.0, 5000.0)) {
+                            val radius = stop.radiusMeters.coerceIn(50.0, 5000.0)
+                            val dist = if (canInterpolateSegment) {
+                                distancePointToSegmentMeters(
+                                    pointLat = stop.latitude,
+                                    pointLng = stop.longitude,
+                                    segLatA = previousLatitude!!,
+                                    segLngA = previousLongitude!!,
+                                    segLatB = latitude,
+                                    segLngB = longitude,
+                                )
+                            } else {
+                                distanceMeters(latitude, longitude, stop.latitude, stop.longitude)
+                            }
+                            if (dist <= radius) {
                                 add(stop.id)
                             }
                         }

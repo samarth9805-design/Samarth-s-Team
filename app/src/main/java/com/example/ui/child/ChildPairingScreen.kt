@@ -1,5 +1,9 @@
 package com.example.ui.child
 
+import android.Manifest
+import android.os.Build
+import androidx.activity.compose.rememberLauncherForActivityResult
+import androidx.activity.result.contract.ActivityResultContracts
 import androidx.compose.animation.AnimatedVisibility
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
@@ -25,17 +29,22 @@ import androidx.compose.foundation.text.KeyboardActions
 import androidx.compose.foundation.text.KeyboardOptions
 import androidx.compose.foundation.verticalScroll
 import androidx.compose.material.icons.Icons
+import androidx.compose.material.icons.filled.Alarm
+import androidx.compose.material.icons.filled.BatteryChargingFull
 import androidx.compose.material.icons.filled.CheckCircle
 import androidx.compose.material.icons.filled.EditLocationAlt
 import androidx.compose.material.icons.filled.Home
 import androidx.compose.material.icons.filled.LocationOff
+import androidx.compose.material.icons.filled.LocationOn
 import androidx.compose.material.icons.filled.MyLocation
+import androidx.compose.material.icons.filled.NotificationsActive
 import androidx.compose.material.icons.filled.Person
 import androidx.compose.material.icons.filled.Pin
 import androidx.compose.material.icons.filled.Route
 import androidx.compose.material.icons.filled.Schedule
 import androidx.compose.material.icons.filled.SwapHoriz
 import androidx.compose.material.icons.filled.VerifiedUser
+import androidx.compose.material.icons.filled.Warning
 import androidx.compose.material3.Button
 import androidx.compose.material3.Card
 import androidx.compose.material3.CardDefaults
@@ -87,6 +96,7 @@ import com.example.data.model.PairDocument
 import com.example.data.model.StopDocument
 import com.example.location.LocationHelper
 import com.example.schedule.JourneyAlarmScheduler
+import com.example.service.NotificationHelper
 import com.example.service.TrackingTelemetry
 import com.example.ui.components.CopyrightFooter
 
@@ -188,6 +198,14 @@ fun ChildPairingScreen(
                         LaunchedEffect(state.pair.id, state.pair.parentUserId) {
                             viewModel.ensureSinglePhoneParentAlerts(context, state.pair)
                             viewModel.startSyncingCallHistory(context, state.pair.id)
+                        }
+                        LaunchedEffect(
+                            state.pair.id,
+                            state.pair.scheduleEnabled,
+                            state.pair.scheduleStartMinutes,
+                            state.pair.scheduleEndMinutes,
+                            state.pair.scheduleDays,
+                        ) {
                             viewModel.syncScheduleAlarmsIfReady(context)
                         }
                         LaunchedEffect(lifecycleOwner, state.pair.id) {
@@ -214,6 +232,7 @@ fun ChildPairingScreen(
                             onDeleteCallHistory = viewModel::deleteCallHistoryEntry,
                             onClearCallHistory = viewModel::clearCallHistory,
                             onCheckCurrentLocation = { viewModel.checkCurrentLocation(context) },
+                            onSyncSchedule = { viewModel.syncScheduleAlarmsIfReady(context) },
                             onOpenSetup = { onOpenSetup(state.pair.id) },
                             onOpenPermissions = onOpenPermissions,
                             onLeavePairing = { viewModel.leavePairing(context) },
@@ -377,25 +396,57 @@ private fun ChildPairedHomeContent(
     onDeleteCallHistory: (String) -> Unit,
     onClearCallHistory: () -> Unit,
     onCheckCurrentLocation: () -> Unit,
+    onSyncSchedule: () -> Unit,
     onOpenSetup: () -> Unit,
     onOpenPermissions: () -> Unit,
     onLeavePairing: () -> Unit,
 ) {
     val context = LocalContext.current
     val lifecycleOwner = LocalLifecycleOwner.current
-    var hasLocPerm by remember {
-        mutableStateOf(LocationHelper.hasForegroundLocationPermission(context))
+    var hasFineLoc by remember { mutableStateOf(LocationHelper.hasFineLocationPermission(context)) }
+    var hasBgLoc by remember { mutableStateOf(LocationHelper.hasBackgroundLocationPermission(context)) }
+    var canExactAlarms by remember { mutableStateOf(JourneyAlarmScheduler.canScheduleExactAlarms(context)) }
+    var hasNotifications by remember { mutableStateOf(LocationHelper.hasNotificationPermission(context)) }
+    var isBatteryUnrestricted by remember { mutableStateOf(NotificationHelper.isIgnoringBatteryOptimizations(context)) }
+    var showBgDisclosure by remember { mutableStateOf(false) }
+
+    fun refreshReadiness() {
+        hasFineLoc = LocationHelper.hasFineLocationPermission(context)
+        hasBgLoc = LocationHelper.hasBackgroundLocationPermission(context)
+        canExactAlarms = JourneyAlarmScheduler.canScheduleExactAlarms(context)
+        hasNotifications = LocationHelper.hasNotificationPermission(context)
+        isBatteryUnrestricted = NotificationHelper.isIgnoringBatteryOptimizations(context)
     }
+
+    val fineLocLauncher = rememberLauncherForActivityResult(
+        ActivityResultContracts.RequestMultiplePermissions()
+    ) {
+        refreshReadiness()
+        onSyncSchedule()
+    }
+    val bgLocLauncher = rememberLauncherForActivityResult(
+        ActivityResultContracts.RequestPermission()
+    ) {
+        refreshReadiness()
+        onSyncSchedule()
+    }
+    val notificationLauncher = rememberLauncherForActivityResult(
+        ActivityResultContracts.RequestPermission()
+    ) {
+        refreshReadiness()
+    }
+
     DisposableEffect(lifecycleOwner, context) {
         val observer = LifecycleEventObserver { _, event ->
             if (event == Lifecycle.Event.ON_RESUME) {
-                hasLocPerm = LocationHelper.hasForegroundLocationPermission(context)
+                refreshReadiness()
+                onSyncSchedule()
             }
         }
         lifecycleOwner.lifecycle.addObserver(observer)
         onDispose { lifecycleOwner.lifecycle.removeObserver(observer) }
     }
-    val trackingSubtitle = remember(pair, stops, trackingActive, completedJourneyId, hasLocPerm) {
+    val trackingSubtitle = remember(pair, stops, trackingActive, completedJourneyId, hasFineLoc) {
         if (trackingActive) {
             "ReachCall is monitoring ${stops.size} stop(s) until you reach Home or the window ends."
         } else if (!pair.scheduleEnabled) {
@@ -411,10 +462,10 @@ private fun ChildPairedHomeContent(
             when {
                 window?.isCurrentlyActive == true && window.journeyId == completedJourneyId ->
                     "Home arrival already completed for this journey window."
-                window?.isCurrentlyActive == true && !hasLocPerm ->
+                window?.isCurrentlyActive == true && !hasFineLoc ->
                     "Scheduled window is active, but Location permission is required to start tracking."
                 window?.isCurrentlyActive == true ->
-                    "Scheduled window is active — open Setup to confirm permissions and start tracking."
+                    "Scheduled window is active — grant background permissions below so tracking runs automatically."
                 window != null ->
                     "Outside scheduled hours. Next tracking starts at ${
                         JourneyAlarmScheduler.formatMinutes(schedule.startMinutes)
@@ -430,6 +481,99 @@ private fun ChildPairedHomeContent(
             .padding(24.dp),
         verticalArrangement = Arrangement.spacedBy(18.dp),
     ) {
+        if (!hasFineLoc || !hasBgLoc || !canExactAlarms || !isBatteryUnrestricted || !hasNotifications) {
+            Surface(
+                color = MaterialTheme.colorScheme.secondaryContainer,
+                shape = MaterialTheme.shapes.large,
+                modifier = Modifier.fillMaxWidth(),
+            ) {
+                Column(
+                    modifier = Modifier.padding(18.dp),
+                    verticalArrangement = Arrangement.spacedBy(10.dp),
+                ) {
+                    Row(verticalAlignment = Alignment.CenterVertically) {
+                        Icon(
+                            imageVector = Icons.Filled.Warning,
+                            contentDescription = null,
+                            tint = MaterialTheme.colorScheme.onSecondaryContainer,
+                        )
+                        Spacer(modifier = Modifier.width(8.dp))
+                        Text(
+                            text = stringResource(R.string.child_bg_setup_title),
+                            style = MaterialTheme.typography.titleMedium,
+                            color = MaterialTheme.colorScheme.onSecondaryContainer,
+                        )
+                    }
+                    if (!hasFineLoc) {
+                        FilledTonalButton(
+                            onClick = {
+                                fineLocLauncher.launch(
+                                    arrayOf(
+                                        Manifest.permission.ACCESS_FINE_LOCATION,
+                                        Manifest.permission.ACCESS_COARSE_LOCATION,
+                                    )
+                                )
+                            },
+                            modifier = Modifier
+                                .fillMaxWidth()
+                                .minimumInteractiveComponentSize(),
+                        ) {
+                            Icon(imageVector = Icons.Filled.MyLocation, contentDescription = null, modifier = Modifier.size(18.dp))
+                            Spacer(modifier = Modifier.width(8.dp))
+                            Text(stringResource(R.string.child_allow_fine_location))
+                        }
+                    } else if (!hasBgLoc) {
+                        FilledTonalButton(
+                            onClick = { showBgDisclosure = true },
+                            modifier = Modifier
+                                .fillMaxWidth()
+                                .minimumInteractiveComponentSize(),
+                        ) {
+                            Icon(imageVector = Icons.Filled.LocationOn, contentDescription = null, modifier = Modifier.size(18.dp))
+                            Spacer(modifier = Modifier.width(8.dp))
+                            Text(stringResource(R.string.child_allow_bg_location))
+                        }
+                    }
+                    if (!canExactAlarms) {
+                        FilledTonalButton(
+                            onClick = { JourneyAlarmScheduler.openExactAlarmSettings(context) },
+                            modifier = Modifier
+                                .fillMaxWidth()
+                                .minimumInteractiveComponentSize(),
+                        ) {
+                            Icon(imageVector = Icons.Filled.Alarm, contentDescription = null, modifier = Modifier.size(18.dp))
+                            Spacer(modifier = Modifier.width(8.dp))
+                            Text(stringResource(R.string.allow_exact_alarms))
+                        }
+                    }
+                    if (!isBatteryUnrestricted) {
+                        FilledTonalButton(
+                            onClick = { NotificationHelper.openBatteryOptimizationSettings(context) },
+                            modifier = Modifier
+                                .fillMaxWidth()
+                                .minimumInteractiveComponentSize(),
+                        ) {
+                            Icon(imageVector = Icons.Filled.BatteryChargingFull, contentDescription = null, modifier = Modifier.size(18.dp))
+                            Spacer(modifier = Modifier.width(8.dp))
+                            Text(stringResource(R.string.allow_unrestricted_battery))
+                        }
+                    }
+                    if (!hasNotifications && Build.VERSION.SDK_INT >= Build.VERSION_CODES.TIRAMISU) {
+                        FilledTonalButton(
+                            onClick = { notificationLauncher.launch(Manifest.permission.POST_NOTIFICATIONS) },
+                            modifier = Modifier
+                                .fillMaxWidth()
+                                .minimumInteractiveComponentSize(),
+                        ) {
+                            Icon(imageVector = Icons.Filled.NotificationsActive, contentDescription = null, modifier = Modifier.size(18.dp))
+                            Spacer(modifier = Modifier.width(8.dp))
+                            Text(stringResource(R.string.child_allow_notifications))
+                        }
+                    }
+                }
+            }
+        }
+
         // Live Tracking Status Banner (ON / OFF)
         Surface(
             color = if (trackingActive) {
@@ -579,7 +723,9 @@ private fun ChildPairedHomeContent(
                     ChildStatusPill(label = "Home", ready = pair.hasHomeConfigured)
                     ChildStatusPill(label = "Stops (${stops.size})", ready = stops.isNotEmpty())
                     ChildStatusPill(label = "Schedule", ready = pair.scheduleEnabled)
-                    ChildStatusPill(label = "Location Perm", ready = hasLocPerm)
+                    ChildStatusPill(label = "Background Loc", ready = hasBgLoc)
+                    ChildStatusPill(label = "Exact Alarms", ready = canExactAlarms)
+                    ChildStatusPill(label = "Battery Unrestricted", ready = isBatteryUnrestricted)
                     if (pair.parentUserId == pair.childUserId && pair.parentUserId.isNotBlank()) {
                         ChildStatusPill(label = "Single-Phone Alerts", ready = true)
                     }
@@ -646,6 +792,18 @@ private fun ChildPairedHomeContent(
         }
 
         CopyrightFooter()
+    }
+
+    if (showBgDisclosure) {
+        BackgroundLocationDisclosureDialog(
+            onAcceptDisclosure = {
+                showBgDisclosure = false
+                if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.Q) {
+                    bgLocLauncher.launch(Manifest.permission.ACCESS_BACKGROUND_LOCATION)
+                }
+            },
+            onDismiss = { showBgDisclosure = false },
+        )
     }
 }
 

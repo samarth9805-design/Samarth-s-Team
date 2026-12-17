@@ -66,6 +66,18 @@ class ParentListenerService : Service() {
             return START_NOT_STICKY
         }
 
+        val providedPairCode = intent?.getStringExtra(EXTRA_PAIR_CODE).orEmpty()
+        if (isInForeground &&
+            activeSessionToken != 0L &&
+            instanceSessionToken == activeSessionToken &&
+            listenerJob?.isActive == true &&
+            (providedPairCode.isBlank() || providedPairCode == activePairCode)
+        ) {
+            ParentWatchdogReceiver.scheduleNext(applicationContext)
+            com.example.schedule.ReachCallWatchdogJobService.ensureScheduled(applicationContext)
+            return START_STICKY
+        }
+
         explicitStopRequested = false
         explicitStopFlag = false
         val myToken = sessionCounter.incrementAndGet()
@@ -83,8 +95,10 @@ class ParentListenerService : Service() {
             } else {
                 startForeground(NOTIFICATION_ID, notification)
             }
+            isInForeground = true
         } catch (e: Exception) {
             Log.e(TAG, "Unable to enter foreground mode for ParentListenerService", e)
+            isInForeground = false
             if (activeSessionToken == myToken) activeSessionToken = 0L
             stopSelf()
             return START_NOT_STICKY
@@ -92,8 +106,8 @@ class ParentListenerService : Service() {
 
         registerConnectivityCallback()
         ParentWatchdogReceiver.scheduleNext(applicationContext)
+        com.example.schedule.ReachCallWatchdogJobService.ensureScheduled(applicationContext)
 
-        val providedPairCode = intent?.getStringExtra(EXTRA_PAIR_CODE).orEmpty()
         serviceScope.launch {
             val prefs = prefsRepository.preferences.first()
             val pairCode = providedPairCode.ifBlank { prefs.activePairCode.orEmpty() }
@@ -125,6 +139,7 @@ class ParentListenerService : Service() {
 
     override fun onTimeout(startId: Int, fgsType: Int) {
         Log.w(TAG, "Parent FGS timeout reached (startId=$startId, type=$fgsType); scheduling watchdog & stopping.")
+        isInForeground = false
         if (!explicitStopRequested) {
             ParentWatchdogReceiver.scheduleImmediateRestart(applicationContext)
         }
@@ -184,24 +199,14 @@ class ParentListenerService : Service() {
             while (isActive && activeSessionToken == sessionToken) {
                 try {
                     journeyRepository.flushPendingHandledEvents(applicationContext, prefsRepository)
+                    dispatchUnhandledEvents(
+                        pairCode = pairCode,
+                        unhandledEvents = journeyRepository.fetchUnhandledParentEventsOnce(pairCode),
+                    )
                     journeyRepository.observeUnhandledParentEvents(pairCode)
                         .collect { unhandledEvents ->
                             failureAttempt = 0
-                            if (unhandledEvents.isEmpty()) return@collect
-                            val unseenInSession = unhandledEvents.filter {
-                                it.id.isNotBlank() && !IncomingCallController.isEventSeenInSession(it.id)
-                            }
-                            if (unseenInSession.isEmpty()) return@collect
-                            val locallyHandled = prefsRepository.preferences.first().locallyHandledEventIds
-                            unseenInSession
-                                .filter { it.id !in locallyHandled }
-                                .forEach { event ->
-                                    IncomingCallController.startIncomingCall(
-                                        context = applicationContext,
-                                        pairCode = pairCode,
-                                        event = event,
-                                    )
-                                }
+                            dispatchUnhandledEvents(pairCode, unhandledEvents)
                         }
                 } catch (e: CancellationException) {
                     throw e
@@ -224,9 +229,31 @@ class ParentListenerService : Service() {
         }
     }
 
+    private suspend fun dispatchUnhandledEvents(
+        pairCode: String,
+        unhandledEvents: List<com.example.data.model.JourneyEventDocument>,
+    ) {
+        if (unhandledEvents.isEmpty()) return
+        val unseenInSession = unhandledEvents.filter {
+            it.id.isNotBlank() && !IncomingCallController.isEventSeenInSession(it.id)
+        }
+        if (unseenInSession.isEmpty()) return
+        val locallyHandled = prefsRepository.preferences.first().locallyHandledEventIds
+        unseenInSession
+            .filter { it.id !in locallyHandled }
+            .forEach { event ->
+                IncomingCallController.startIncomingCall(
+                    context = applicationContext,
+                    pairCode = pairCode,
+                    event = event,
+                )
+            }
+    }
+
     private fun stopListeningAndSelf() {
         explicitStopRequested = true
         explicitStopFlag = true
+        isInForeground = false
         val stoppingToken = instanceSessionToken
         if (activeSessionToken == stoppingToken) {
             activeSessionToken = 0L
@@ -284,6 +311,7 @@ class ParentListenerService : Service() {
     override fun onDestroy() {
         val destroyedToken = instanceSessionToken
         val shouldClearActiveFlag = explicitStopRequested || explicitStopFlag
+        isInForeground = false
         listenerJob?.cancel()
         unregisterConnectivityCallback()
         if (!shouldClearActiveFlag) {
@@ -323,9 +351,12 @@ class ParentListenerService : Service() {
         private var activeSessionToken: Long = 0L
         @Volatile
         private var explicitStopFlag: Boolean = false
+        @Volatile
+        var isInForeground: Boolean = false
+            private set
 
         val isRunning: Boolean
-            get() = activeSessionToken != 0L
+            get() = isInForeground && activeSessionToken != 0L
 
         fun start(context: Context, pairCode: String) {
             val appContext = context.applicationContext
@@ -340,6 +371,7 @@ class ParentListenerService : Service() {
         fun stop(context: Context) {
             val appContext = context.applicationContext
             explicitStopFlag = true
+            isInForeground = false
             activeSessionToken = 0L
             ParentWatchdogReceiver.cancel(appContext)
             val intent = Intent(appContext, ParentListenerService::class.java).apply {

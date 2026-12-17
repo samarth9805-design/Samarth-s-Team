@@ -3,6 +3,7 @@ package com.example.data.repository
 import android.content.Context
 import android.net.ConnectivityManager
 import android.net.NetworkCapabilities
+import android.util.Log
 import com.example.R
 import com.example.data.model.JourneyEventDocument
 import com.example.data.model.ScheduleConfig
@@ -319,13 +320,14 @@ class JourneyRepository(
                 .document(pairCode)
                 .collection("events")
                 .whereEqualTo("parentUserId", uid)
-                .whereEqualTo("handled", false)
                 .snapshots()
                 .map { snapshot ->
                     snapshot.toObjects(
                         JourneyEventDocument::class.java,
                         DocumentSnapshot.ServerTimestampBehavior.ESTIMATE
-                    ).sortedBy { it.createdAt?.toDate()?.time ?: 0L }
+                    )
+                        .filter { !it.handled }
+                        .sortedBy { it.createdAt?.toDate()?.time ?: 0L }
                 }
                 .catch { error ->
                     val firestoreError = generateSequence(error) { it.cause }
@@ -349,14 +351,18 @@ class JourneyRepository(
                 .document(pairCode)
                 .collection("events")
                 .whereEqualTo("parentUserId", uid)
-                .whereEqualTo("handled", false)
                 .get()
                 .await()
             snapshot.toObjects(
                 JourneyEventDocument::class.java,
                 DocumentSnapshot.ServerTimestampBehavior.ESTIMATE,
-            ).sortedBy { it.createdAt?.toDate()?.time ?: 0L }
-    }.getOrElse { emptyList() }
+            )
+                .filter { !it.handled }
+                .sortedBy { it.createdAt?.toDate()?.time ?: 0L }
+        }.onFailure { error ->
+            if (error is CancellationException) throw error
+            Log.w(TAG, "Failed fetching unhandled parent events for $pairCode: ${error.message}", error)
+        }.getOrElse { emptyList() }
     }
 
     fun observeChildEvents(pairCode: String): Flow<List<JourneyEventDocument>> {
@@ -380,6 +386,31 @@ class JourneyRepository(
                     )
                 }
             }
+    }
+
+    suspend fun fetchChildEventsOnce(pairCode: String): List<JourneyEventDocument> {
+        val uid = auth.currentUser?.uid?.takeIf { it.isNotBlank() } ?: return emptyList()
+        if (!PairingRepository.PAIR_CODE_REGEX.matches(pairCode)) return emptyList()
+        return runCatching {
+            val snapshot = db.collection("pairs")
+                .document(pairCode)
+                .collection("events")
+                .whereEqualTo("childUserId", uid)
+                .get()
+                .await()
+            snapshot.toObjects(
+                JourneyEventDocument::class.java,
+                DocumentSnapshot.ServerTimestampBehavior.ESTIMATE,
+            ).sortedByDescending {
+                maxOf(
+                    it.updatedAt?.toDate()?.time ?: 0L,
+                    it.createdAt?.toDate()?.time ?: 0L,
+                )
+            }
+        }.onFailure { error ->
+            if (error is CancellationException) throw error
+            Log.w(TAG, "Failed fetching child events for $pairCode: ${error.message}", error)
+        }.getOrElse { emptyList() }
     }
 
     fun observeParentEventsForMap(pairCode: String): Flow<List<JourneyEventDocument>> {
@@ -524,6 +555,7 @@ class JourneyRepository(
     }
 
     private companion object {
+        const val TAG = "JourneyRepository"
         const val STALE_EVENT_GRACE_MILLIS = 10 * 60_000L
         const val LIVE_LOCATION_PUBLISH_INTERVAL_MILLIS = 20_000L
 

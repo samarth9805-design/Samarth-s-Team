@@ -40,16 +40,15 @@ class ParentWatchdogReceiver : BroadcastReceiver() {
                     return@launch
                 }
                 shouldKeepWatching = true
+                com.example.schedule.ReachCallWatchdogJobService.ensureScheduled(appContext)
 
-                // 1. Restart ParentListenerService only if it is not already running
-                var serviceRestarted = ParentListenerService.isRunning
-                if (!serviceRestarted) {
-                    serviceRestarted = try {
+                // 1. Check whether ParentListenerService is genuinely in foreground right now
+                val wasAlreadyInForeground = ParentListenerService.isInForeground
+                if (!wasAlreadyInForeground) {
+                    try {
                         ParentListenerService.start(appContext, pairCode)
-                        true
                     } catch (e: Exception) {
                         Log.d(TAG, "Background ParentListenerService restart deferred: ${e.message}")
-                        false
                     }
                 }
 
@@ -62,7 +61,7 @@ class ParentWatchdogReceiver : BroadcastReceiver() {
 
                 if (unhandled.isNotEmpty()) {
                     val locallyHandled = prefsRepo.preferences.first().locallyHandledEventIds
-                    val useSystemSound = !serviceRestarted && !ParentListenerService.isRunning
+                    val useSystemSound = !wasAlreadyInForeground
                     unhandled
                         .filter {
                             it.id.isNotBlank() &&

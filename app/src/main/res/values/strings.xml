@@ -46,9 +46,15 @@
     <string name="parent_listening_notification_text">ReachCall is listening for stop alerts</string>
     <string name="parent_start_listening">Start Listening</string>
     <string name="parent_stop_listening">Pause Listening</string>
-    <string name="parent_alert_setup_title">Required for Pop-Up Call Alerts</string>
+    <string name="parent_alert_setup_title">Required for Background &amp; Pop-Up Calls</string>
     <string name="parent_allow_notifications">Allow Call Notifications</string>
     <string name="parent_allow_fullscreen">Allow Lock-Screen Pop-Ups</string>
+    <string name="allow_exact_alarms">Allow Exact Background Alarms</string>
+    <string name="allow_unrestricted_battery">Allow Unrestricted Battery</string>
+    <string name="child_bg_setup_title">Required for Automatic Background Tracking</string>
+    <string name="child_allow_fine_location">Grant Precise Location</string>
+    <string name="child_allow_bg_location">Allow Location All the Time</string>
+    <string name="child_allow_notifications">Allow Tracking &amp; Call Notices</string>
     <string name="parent_connection_issue">Connection issue</string>
     <string name="parent_resume_listening_title">Resume ReachCall alerts</string>
     <string name="parent_resume_listening_text">Tap to resume listening for your child\'s stop updates after reboot.</string>

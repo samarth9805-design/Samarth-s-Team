@@ -253,7 +253,7 @@ class ChildSetupViewModel(
                     val window = JourneyAlarmScheduler.computeCurrentOrNextWindow(schedule)
                     val needsFreshSession = schedule.enabled &&
                         window?.isCurrentlyActive == true &&
-                        (prevPrefs.completedJourneyId.isNotBlank() || prevPrefs.triggeredStopIds.isNotEmpty())
+                        prevPrefs.completedJourneyId == window.journeyId
                     val completedId = if (schedule.enabled) "" else prevPrefs.completedJourneyId
                     if (needsFreshSession && hasLoc && window != null) {
                         val freshId = "${window.journeyId}_r${System.currentTimeMillis() / 1000L}"

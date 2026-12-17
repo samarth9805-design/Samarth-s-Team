@@ -35,6 +35,8 @@ import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.foundation.verticalScroll
 import androidx.compose.material.icons.Icons
+import androidx.compose.material.icons.filled.Alarm
+import androidx.compose.material.icons.filled.BatteryChargingFull
 import androidx.compose.material.icons.filled.CheckCircle
 import androidx.compose.material.icons.filled.ContentCopy
 import androidx.compose.material.icons.filled.Hearing
@@ -116,6 +118,7 @@ fun ParentPairingScreen(
 
     var hasNotifications by remember { mutableStateOf(LocationHelper.hasNotificationPermission(context)) }
     var canFullScreenIntent by remember { mutableStateOf(NotificationHelper.canUseFullScreenIntent(context)) }
+    var canExactAlarms by remember { mutableStateOf(JourneyAlarmScheduler.canScheduleExactAlarms(context)) }
     var isBatteryUnrestricted by remember { mutableStateOf(NotificationHelper.isIgnoringBatteryOptimizations(context)) }
 
     val notificationPermissionLauncher = rememberLauncherForActivityResult(
@@ -129,6 +132,7 @@ fun ParentPairingScreen(
             if (event == Lifecycle.Event.ON_RESUME) {
                 hasNotifications = LocationHelper.hasNotificationPermission(context)
                 canFullScreenIntent = NotificationHelper.canUseFullScreenIntent(context)
+                canExactAlarms = JourneyAlarmScheduler.canScheduleExactAlarms(context)
                 isBatteryUnrestricted = NotificationHelper.isIgnoringBatteryOptimizations(context)
             }
         }
@@ -243,6 +247,7 @@ fun ParentPairingScreen(
                             isListeningEnabled = state.isListeningEnabled,
                             hasNotifications = hasNotifications,
                             canFullScreenIntent = canFullScreenIntent,
+                            canExactAlarms = canExactAlarms,
                             isBatteryUnrestricted = isBatteryUnrestricted,
                             onGrantNotifications = {
                                 if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.TIRAMISU) {
@@ -251,6 +256,12 @@ fun ParentPairingScreen(
                             },
                             onGrantFullScreenIntent = {
                                 NotificationHelper.openFullScreenIntentSettings(context)
+                            },
+                            onGrantExactAlarms = {
+                                JourneyAlarmScheduler.openExactAlarmSettings(context)
+                            },
+                            onGrantBatteryUnrestricted = {
+                                NotificationHelper.openBatteryOptimizationSettings(context)
                             },
                             onToggleListening = { enable ->
                                 viewModel.toggleListening(context, state.pair.id, enable)
@@ -445,9 +456,12 @@ private fun PairedParentContent(
     isListeningEnabled: Boolean,
     hasNotifications: Boolean,
     canFullScreenIntent: Boolean,
+    canExactAlarms: Boolean,
     isBatteryUnrestricted: Boolean,
     onGrantNotifications: () -> Unit,
     onGrantFullScreenIntent: () -> Unit,
+    onGrantExactAlarms: () -> Unit,
+    onGrantBatteryUnrestricted: () -> Unit,
     onToggleListening: (Boolean) -> Unit,
     onOpenPermissions: () -> Unit,
     onUnpair: () -> Unit,
@@ -475,7 +489,7 @@ private fun PairedParentContent(
             .padding(24.dp),
         verticalArrangement = Arrangement.spacedBy(18.dp),
     ) {
-        if (!hasNotifications || !canFullScreenIntent) {
+        if (!hasNotifications || !canFullScreenIntent || !canExactAlarms || !isBatteryUnrestricted) {
             Surface(
                 color = MaterialTheme.colorScheme.secondaryContainer,
                 shape = MaterialTheme.shapes.large,
@@ -520,6 +534,30 @@ private fun PairedParentContent(
                             Icon(imageVector = Icons.Filled.PhoneInTalk, contentDescription = null, modifier = Modifier.size(18.dp))
                             Spacer(modifier = Modifier.width(8.dp))
                             Text(stringResource(R.string.parent_allow_fullscreen))
+                        }
+                    }
+                    if (!canExactAlarms) {
+                        FilledTonalButton(
+                            onClick = onGrantExactAlarms,
+                            modifier = Modifier
+                                .fillMaxWidth()
+                                .minimumInteractiveComponentSize(),
+                        ) {
+                            Icon(imageVector = Icons.Filled.Alarm, contentDescription = null, modifier = Modifier.size(18.dp))
+                            Spacer(modifier = Modifier.width(8.dp))
+                            Text(stringResource(R.string.allow_exact_alarms))
+                        }
+                    }
+                    if (!isBatteryUnrestricted) {
+                        FilledTonalButton(
+                            onClick = onGrantBatteryUnrestricted,
+                            modifier = Modifier
+                                .fillMaxWidth()
+                                .minimumInteractiveComponentSize(),
+                        ) {
+                            Icon(imageVector = Icons.Filled.BatteryChargingFull, contentDescription = null, modifier = Modifier.size(18.dp))
+                            Spacer(modifier = Modifier.width(8.dp))
+                            Text(stringResource(R.string.allow_unrestricted_battery))
                         }
                     }
                 }
@@ -592,6 +630,7 @@ private fun PairedParentContent(
                 ) {
                     ParentStatusPill(label = "Alerts", ready = hasNotifications)
                     ParentStatusPill(label = "Lock-Screen Pop-Up", ready = canFullScreenIntent)
+                    ParentStatusPill(label = "Exact Alarms", ready = canExactAlarms)
                     ParentStatusPill(label = "Background Unrestricted", ready = isBatteryUnrestricted)
                 }
 

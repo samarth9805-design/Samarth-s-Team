@@ -14,6 +14,7 @@ import android.net.Network
 import android.os.Build
 import android.os.IBinder
 import android.os.Looper
+import android.os.PowerManager
 import android.util.Log
 import androidx.core.app.NotificationCompat
 import androidx.core.content.ContextCompat
@@ -77,8 +78,15 @@ class JourneyTrackingService : Service() {
     private var networkCallback: ConnectivityManager.NetworkCallback? = null
     private var activeLocationCallback: LocationCallback? = null
     private var eventAckJob: kotlinx.coroutines.Job? = null
+    private var trackingWakeLock: PowerManager.WakeLock? = null
     @Volatile
     private var activePairCode: String = ""
+    @Volatile
+    private var lastSegmentLat: Double? = null
+    @Volatile
+    private var lastSegmentLng: Double? = null
+    @Volatile
+    private var lastSegmentTimestampMs: Long = 0L
 
     override fun onCreate() {
         super.onCreate()
@@ -114,6 +122,23 @@ class JourneyTrackingService : Service() {
             return START_STICKY
         }
 
+        val providedJourneyId = intent?.getStringExtra(EXTRA_JOURNEY_ID).orEmpty()
+        val providedEndMillis = intent?.getLongExtra(EXTRA_END_MILLIS, 0L) ?: 0L
+
+        if (isInForeground &&
+            activeSessionToken != 0L &&
+            instanceSessionToken == activeSessionToken &&
+            providedJourneyId.isNotBlank() &&
+            isActivelyTrackingWindow(providedJourneyId)
+        ) {
+            if (providedEndMillis > 0L) {
+                activeEndMillis = providedEndMillis
+            }
+            acquireTrackingWakeLock(activeEndMillis)
+            startBackupLocationUpdates()
+            return START_STICKY
+        }
+
         explicitStopRequested = false
         explicitStopFlag = false
 
@@ -132,19 +157,19 @@ class JourneyTrackingService : Service() {
             } else {
                 startForeground(NOTIFICATION_ID, notification)
             }
+            isInForeground = true
         } catch (e: Exception) {
             Log.e(TAG, "Failed to enter foreground mode for location tracking", e)
+            isInForeground = false
             if (activeSessionToken == myToken) activeSessionToken = 0L
             NotificationHelper.postStartJourneyNotification(applicationContext)
             stopSelf()
             return START_NOT_STICKY
         }
 
+        com.example.schedule.ReachCallWatchdogJobService.ensureScheduled(applicationContext)
         registerConnectivityCallback()
         startBackupLocationUpdates()
-
-        val providedJourneyId = intent?.getStringExtra(EXTRA_JOURNEY_ID).orEmpty()
-        val providedEndMillis = intent?.getLongExtra(EXTRA_END_MILLIS, 0L) ?: 0L
 
         serviceScope.launch {
             val prefs = prefsRepository.preferences.first()
@@ -158,7 +183,24 @@ class JourneyTrackingService : Service() {
                 return@launch
             }
             activeJourneyId = journeyId
+            activeWindowJourneyId = journeyId
             activeEndMillis = resolvedEndMillis
+            activePairCode = prefs.activePairCode.orEmpty()
+            acquireTrackingWakeLock(resolvedEndMillis)
+
+            // Persist trackingActive IMMEDIATELY so incoming GPS/geofence fixes during the first seconds are processed.
+            prefsMutex.withLock {
+                if (activeSessionToken == myToken) {
+                    prefsRepository.setTrackingStarted(journeyId, resolvedEndMillis, startedInsideHome = prefs.startedInsideHome)
+                }
+            }
+            if (activeSessionToken == myToken && activePairCode.isNotBlank()) {
+                startObservingParentCallResponses(activePairCode)
+            }
+            if (activeSessionToken == myToken) {
+                registerGeofences(prefs)
+                journeyRepository.flushPendingArrivalEvents(applicationContext, prefsRepository)
+            }
 
             // Check initial GPS fix so we know if the child started while already at Home
             val locEnabled = LocationHelper.isLocationServicesEnabled(applicationContext)
@@ -182,37 +224,35 @@ class JourneyTrackingService : Service() {
             } else {
                 false
             }
-
-            prefsMutex.withLock {
-                if (activeSessionToken == myToken) {
-                    prefsRepository.setTrackingStarted(journeyId, resolvedEndMillis, startedInsideHome)
+            if (startedInsideHome && activeSessionToken == myToken) {
+                prefsMutex.withLock {
+                    if (activeSessionToken == myToken) {
+                        prefsRepository.setStartedInsideHome(true)
+                    }
                 }
             }
 
-            if (activeSessionToken == myToken) {
+            if (activeSessionToken == myToken && initialFix != null) {
+                lastSegmentLat = initialFix.first
+                lastSegmentLng = initialFix.second
+                lastSegmentTimestampMs = System.currentTimeMillis()
                 val updatedPrefs = prefsRepository.preferences.first()
                 activePairCode = updatedPrefs.activePairCode.orEmpty()
                 if (activePairCode.isNotBlank()) {
-                    startObservingParentCallResponses(activePairCode)
-                }
-                registerGeofences(updatedPrefs)
-                journeyRepository.flushPendingArrivalEvents(applicationContext, prefsRepository)
-                if (initialFix != null) {
-                    if (activePairCode.isNotBlank()) {
-                        journeyRepository.publishChildLiveLocation(
-                            context = applicationContext,
-                            pairCode = activePairCode,
-                            latitude = initialFix.first,
-                            longitude = initialFix.second,
-                            accuracyMeters = null,
-                        )
-                    }
-                    ArrivalProcessor.processLocationOrGeofences(
+                    journeyRepository.publishChildLiveLocation(
                         context = applicationContext,
+                        pairCode = activePairCode,
                         latitude = initialFix.first,
                         longitude = initialFix.second,
+                        accuracyMeters = null,
                     )
                 }
+                ArrivalProcessor.processLocationOrGeofences(
+                    context = applicationContext,
+                    latitude = initialFix.first,
+                    longitude = initialFix.second,
+                )
+                journeyRepository.flushPendingArrivalEvents(applicationContext, prefsRepository)
             }
         }
 
@@ -248,24 +288,32 @@ class JourneyTrackingService : Service() {
         if (activeLocationCallback != null) return
         if (!LocationHelper.hasForegroundLocationPermission(this)) return
 
-        val request = LocationRequest.Builder(Priority.PRIORITY_BALANCED_POWER_ACCURACY, 12_000L)
-            .setMinUpdateIntervalMillis(5_000L)
-            .setMaxUpdateDelayMillis(20_000L)
-            .setMinUpdateDistanceMeters(10f)
+        val request = LocationRequest.Builder(Priority.PRIORITY_HIGH_ACCURACY, 5_000L)
+            .setMinUpdateIntervalMillis(2_500L)
+            .setMaxUpdateDelayMillis(0L)
+            .setMinUpdateDistanceMeters(5f)
             .build()
 
         val callback = object : LocationCallback() {
             override fun onLocationResult(result: LocationResult) {
                 val location = result.lastLocation ?: return
+                val now = System.currentTimeMillis()
+                if (activeEndMillis in 1L..now) {
+                    Log.i(TAG, "Scheduled end time reached during GPS update; stopping tracking.")
+                    stopTrackingAndSelf()
+                    return
+                }
                 _telemetry.value = TrackingTelemetry(
                     lastLatitude = location.latitude,
                     lastLongitude = location.longitude,
                     accuracyMeters = if (location.hasAccuracy()) location.accuracy else null,
-                    lastFixTimestampMillis = System.currentTimeMillis(),
+                    lastFixTimestampMillis = now,
                     locationServicesEnabled = LocationHelper.isLocationServicesEnabled(applicationContext),
                 )
                 serviceScope.launch {
-                    val code = activePairCode
+                    val code = activePairCode.ifBlank {
+                        prefsRepository.preferences.first().activePairCode.orEmpty().also { activePairCode = it }
+                    }
                     if (code.isNotBlank()) {
                         journeyRepository.publishChildLiveLocation(
                             context = applicationContext,
@@ -275,11 +323,22 @@ class JourneyTrackingService : Service() {
                             accuracyMeters = if (location.hasAccuracy()) location.accuracy else null,
                         )
                     }
+                    val prevLat = lastSegmentLat
+                    val prevLng = lastSegmentLng
+                    val useSegment = prevLat != null &&
+                        prevLng != null &&
+                        (now - lastSegmentTimestampMs) in 1L..45_000L
                     ArrivalProcessor.processLocationOrGeofences(
                         context = applicationContext,
                         latitude = location.latitude,
                         longitude = location.longitude,
+                        previousLatitude = if (useSegment) prevLat else null,
+                        previousLongitude = if (useSegment) prevLng else null,
                     )
+                    lastSegmentLat = location.latitude
+                    lastSegmentLng = location.longitude
+                    lastSegmentTimestampMs = now
+                    journeyRepository.flushPendingArrivalEvents(applicationContext, prefsRepository)
                 }
             }
         }
@@ -343,7 +402,7 @@ class JourneyTrackingService : Service() {
                         )
                         .setExpirationDuration(Geofence.NEVER_EXPIRE)
                         .setTransitionTypes(Geofence.GEOFENCE_TRANSITION_ENTER)
-                        .setNotificationResponsiveness(10_000)
+                        .setNotificationResponsiveness(0)
                         .build()
                 )
             }
@@ -358,7 +417,7 @@ class JourneyTrackingService : Service() {
                         )
                         .setExpirationDuration(Geofence.NEVER_EXPIRE)
                         .setTransitionTypes(Geofence.GEOFENCE_TRANSITION_ENTER)
-                        .setNotificationResponsiveness(10_000)
+                        .setNotificationResponsiveness(0)
                         .build()
                 )
             }
@@ -434,15 +493,49 @@ class JourneyTrackingService : Service() {
         }
     }
 
+    private fun acquireTrackingWakeLock(endMillis: Long) {
+        try {
+            val pm = getSystemService(Context.POWER_SERVICE) as? PowerManager ?: return
+            val remainingMs = if (endMillis > 0L) {
+                (endMillis - System.currentTimeMillis() + 60_000L).coerceIn(10 * 60_000L, 4 * 60 * 60_000L)
+            } else {
+                2 * 60 * 60_000L
+            }
+            val existing = trackingWakeLock
+            if (existing != null && existing.isHeld) {
+                existing.acquire(remainingMs)
+                return
+            }
+            trackingWakeLock = pm.newWakeLock(PowerManager.PARTIAL_WAKE_LOCK, "ReachCall:JourneyTracking").apply {
+                setReferenceCounted(false)
+                acquire(remainingMs)
+            }
+        } catch (e: Exception) {
+            Log.w(TAG, "Unable to acquire tracking wake lock", e)
+        }
+    }
+
+    private fun releaseTrackingWakeLock() {
+        try {
+            trackingWakeLock?.let { if (it.isHeld) it.release() }
+        } catch (_: Exception) {
+        } finally {
+            trackingWakeLock = null
+        }
+    }
+
     private fun stopTrackingAndSelf() {
         explicitStopRequested = true
         explicitStopFlag = true
+        isInForeground = false
+        activeWindowJourneyId = ""
         eventAckJob?.cancel()
         eventAckJob = null
         val stoppingToken = instanceSessionToken
         if (activeSessionToken == stoppingToken) {
             activeSessionToken = 0L
         }
+        releaseTrackingWakeLock()
         unregisterConnectivityCallback()
         stopBackupLocationUpdates()
         geofencingClient.removeGeofences(geofencePendingIntent())
@@ -518,11 +611,14 @@ class JourneyTrackingService : Service() {
     override fun onDestroy() {
         val destroyedToken = instanceSessionToken
         val shouldClearState = explicitStopRequested || explicitStopFlag
+        isInForeground = false
         eventAckJob?.cancel()
         eventAckJob = null
+        releaseTrackingWakeLock()
         unregisterConnectivityCallback()
         stopBackupLocationUpdates()
         if (shouldClearState && (activeSessionToken == 0L || activeSessionToken == destroyedToken)) {
+            activeWindowJourneyId = ""
             geofencingClient.removeGeofences(geofencePendingIntent())
         } else if (!shouldClearState && (activeEndMillis == 0L || activeEndMillis > System.currentTimeMillis())) {
             com.example.schedule.JourneyAlarmScheduler.scheduleImmediateRestart(
@@ -570,6 +666,17 @@ class JourneyTrackingService : Service() {
         private var activeSessionToken: Long = 0L
         @Volatile
         private var explicitStopFlag: Boolean = false
+        @Volatile
+        var isInForeground: Boolean = false
+            private set
+        @Volatile
+        private var activeWindowJourneyId: String = ""
+
+        fun isActivelyTrackingWindow(windowJourneyId: String): Boolean {
+            if (!isInForeground || activeSessionToken == 0L || windowJourneyId.isBlank()) return false
+            val current = activeWindowJourneyId
+            return current == windowJourneyId || current.startsWith("${windowJourneyId}_")
+        }
 
         fun startIntent(context: Context, journeyId: String, endMillis: Long): Intent {
             explicitStopFlag = false
@@ -581,7 +688,7 @@ class JourneyTrackingService : Service() {
         }
 
         fun refreshIfRunning(context: Context) {
-            if (activeSessionToken == 0L) return
+            if (activeSessionToken == 0L || !isInForeground) return
             val appContext = context.applicationContext
             val intent = Intent(appContext, JourneyTrackingService::class.java).apply {
                 action = ACTION_REFRESH_GEOFENCES
@@ -596,7 +703,9 @@ class JourneyTrackingService : Service() {
         fun stop(context: Context) {
             val appContext = context.applicationContext
             explicitStopFlag = true
+            isInForeground = false
             activeSessionToken = 0L
+            activeWindowJourneyId = ""
             val intent = Intent(appContext, JourneyTrackingService::class.java).apply {
                 action = ACTION_STOP_TRACKING
             }

@@ -103,22 +103,29 @@ class ParentPairingViewModel(
     }
 
     fun ensureListenerSynced(context: Context, pairCode: String) {
+        val appContext = context.applicationContext
         viewModelScope.launch {
             val prefs = prefsRepository.preferences.first()
             if (prefs.parentListeningEnabled) {
-                runCatching { ParentListenerService.start(context, pairCode) }
+                com.example.receiver.ParentWatchdogReceiver.scheduleNext(appContext)
+                com.example.schedule.ReachCallWatchdogJobService.ensureScheduled(appContext)
+                runCatching { ParentListenerService.start(appContext, pairCode) }
             }
         }
     }
 
     fun toggleListening(context: Context, pairCode: String, enable: Boolean) {
+        val appContext = context.applicationContext
         viewModelScope.launch {
             prefsRepository.setParentListeningEnabled(enable)
             if (enable) {
-                ParentListenerService.start(context, pairCode)
+                com.example.receiver.ParentWatchdogReceiver.scheduleNext(appContext)
+                com.example.schedule.ReachCallWatchdogJobService.ensureScheduled(appContext)
+                runCatching { ParentListenerService.start(appContext, pairCode) }
             } else {
                 prefsRepository.setParentListeningActive(false)
-                ParentListenerService.stop(context)
+                com.example.receiver.ParentWatchdogReceiver.cancel(appContext)
+                ParentListenerService.stop(appContext)
             }
         }
     }

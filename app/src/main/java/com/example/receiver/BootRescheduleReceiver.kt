@@ -36,6 +36,7 @@ class BootRescheduleReceiver : BroadcastReceiver() {
         val appContext = context.applicationContext
         CoroutineScope(SupervisorJob() + Dispatchers.IO).launch {
             try {
+                com.example.schedule.ReachCallWatchdogJobService.ensureScheduled(appContext)
                 val prefs = UserPreferencesRepository(appContext).preferences.first()
                 if (prefs.role == UserRole.CHILD && prefs.schedule.enabled) {
                     try {

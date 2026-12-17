@@ -233,7 +233,7 @@ class ChildPairingViewModel(
         val appContext = context.applicationContext
         viewModelScope.launch {
             val prefs = prefsRepository.preferences.first()
-            if (prefs.role == UserRole.CHILD && prefs.schedule.enabled) {
+            if (prefs.role == UserRole.CHILD) {
                 JourneyAlarmScheduler.syncAlarmsAndCurrentWindow(
                     context = appContext,
                     schedule = prefs.schedule,

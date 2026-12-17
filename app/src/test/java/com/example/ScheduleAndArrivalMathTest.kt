@@ -176,4 +176,40 @@ class ScheduleAndArrivalMathTest {
         // Bengaluru city center to Kempegowda Airport is ~28 km straight-line
         assertTrue("Expected ~28 km, got $d1 m", d1 in 26_000.0..30_000.0)
     }
+
+    @Test
+    fun distancePointToSegmentMeters_detectsFastCrossingStraddlingStop() {
+        // Segment goes North-South along 77.5946 from 12.9700 to 12.9750 (~556 m); stop is right in the middle
+        val dHit = ArrivalProcessor.distancePointToSegmentMeters(
+            pointLat = 12.9725,
+            pointLng = 77.5946,
+            segLatA = 12.9700,
+            segLngA = 77.5946,
+            segLatB = 12.9750,
+            segLngB = 77.5946,
+        )
+        assertTrue("Expected segment crossing near 0m, got $dHit m", dHit < 2.0)
+
+        // Offset ~500m East of segment should remain ~500m away
+        val dMiss = ArrivalProcessor.distancePointToSegmentMeters(
+            pointLat = 12.9725,
+            pointLng = 77.5992,
+            segLatA = 12.9700,
+            segLngA = 77.5946,
+            segLatB = 12.9750,
+            segLngB = 77.5946,
+        )
+        assertTrue("Expected ~500m offset, got $dMiss m", dMiss in 450.0..550.0)
+
+        // Zero-length segment degrades cleanly to point-to-point distance
+        val dZero = ArrivalProcessor.distancePointToSegmentMeters(
+            pointLat = 12.9716,
+            pointLng = 77.5946,
+            segLatA = 12.9716,
+            segLngA = 77.5946,
+            segLatB = 12.9716,
+            segLngB = 77.5946,
+        )
+        assertEquals(0.0, dZero, 0.01)
+    }
 }

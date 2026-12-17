@@ -90,12 +90,13 @@ object IncomingCallController {
 
     private const val TAG = "IncomingCallCtrl"
     private const val CALL_CHANNEL_ID = "reachcall_incoming_call_v5"
-    private const val CALL_FALLBACK_CHANNEL_ID = "reachcall_incoming_call_bg_v1"
+    private const val CALL_FALLBACK_CHANNEL_ID = "reachcall_incoming_call_bg_v2"
     private val LEGACY_CALL_CHANNEL_IDS = listOf(
         "reachcall_incoming_call",
         "reachcall_incoming_call_v2",
         "reachcall_incoming_call_v3",
         "reachcall_incoming_call_v4",
+        "reachcall_incoming_call_bg_v1",
     )
     private const val CALL_NOTIFICATION_ID = 7102
     private const val STOP_CROSSING_CALL_DELAY_MILLIS = 5_000L
@@ -298,8 +299,8 @@ object IncomingCallController {
         if (!useSystemNotificationSound) {
             requestCallAudioFocus(appContext, isSpeech = false, ringAudioUsage = audioPlan.audioUsage)
             startRingtone(appContext, audioPlan)
-            startVibration(appContext)
         }
+        startVibration(appContext)
         startRingTimeout(appContext, pairCode, event.id)
         postIncomingCallNotification(
             context = appContext,
